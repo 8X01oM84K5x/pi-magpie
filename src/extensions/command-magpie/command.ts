@@ -1,0 +1,332 @@
+import type { ExtensionAPI, ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
+import { fuzzyMatch, type AutocompleteItem } from "@earendil-works/pi-tui";
+import { isCodexProvider } from "../../lib/client.js";
+import { formatGroupOff, getGroupOff, isGroup, recordGroupResponse, type Groups } from "../../lib/groups.js";
+import { matchesCard, type UsageStore } from "../../lib/usage.js";
+import { runCodexReset } from "../../providers/codex-resets.js";
+import type { MagpieQuotaCard, MagpieSessionRoute } from "../../types/magpie.js";
+import { maskEmails } from "../../utils/privacy.js";
+import { formatCard } from "../usage-tool/format.js";
+import { pickMagpieModel } from "./components/model-picker.js";
+import { QuotasComponent, type DashboardAction } from "./components/quotas-display.js";
+
+const SUBCOMMANDS: Array<{ name: string; description: string }> = [
+  { name: "quota", description: "Show quotas, credits, balances, and resets (alias: usage)" },
+  { name: "model", description: "Live-refresh and pick a Magpie model" },
+  { name: "refresh", description: "Refresh Magpie model catalog and quota snapshot" },
+  { name: "groups", description: "Show routing group status or recheck groups" },
+  { name: "codex", description: "Inspect or toggle openai-codex takeover (status|on|off)" },
+];
+
+export interface MagpieCommandDeps {
+  store: UsageStore;
+  groups: Groups;
+  getRoute: () => MagpieSessionRoute | undefined;
+  setCodexEnabled: (enabled: boolean, ctx: ExtensionCommandContext) => Promise<string>;
+  onStateChanged: (ctx: ExtensionCommandContext) => void;
+}
+
+function cardFilterSuggestions(cards: MagpieQuotaCard[]): string[] {
+  const values = new Set<string>();
+  for (const card of cards) {
+    values.add(card.provider);
+    if (card.alias) values.add(card.alias);
+    if (card.kind) values.add(card.kind);
+    if (isCodexProvider(card.provider)) values.add("openai-codex");
+  }
+  return [...values].sort();
+}
+
+export function buildArgumentCompletions(
+  prefix: string,
+  deps: Pick<MagpieCommandDeps, "store">,
+): AutocompleteItem[] | null {
+  const hasTrailingSpace = /\s$/.test(prefix);
+  const tokens = prefix.trimStart().split(/\s+/).filter(Boolean);
+  if (!tokens.length) {
+    return SUBCOMMANDS.map(sub => ({
+      value: `${sub.name} `,
+      label: sub.name,
+      description: sub.description,
+    }));
+  }
+
+  const [rawSub, second, third, ...rest] = tokens;
+  if (rest.length > 0) return null;
+  const sub = rawSub!.toLowerCase();
+
+  // Completing the first token (subcommand name)
+  if (tokens.length === 1 && !hasTrailingSpace) {
+    const matches = SUBCOMMANDS
+      .filter(entry => entry.name.startsWith(sub))
+      .map(entry => ({
+        value: `${entry.name} `,
+        label: entry.name,
+        description: entry.description,
+      }));
+    return matches.length ? matches : null;
+  }
+
+  // Completing level 2 (and level 3 for quota/usage)
+  if (sub === "quota" || sub === "usage") {
+    if (tokens.length === 1 || (tokens.length === 2 && !hasTrailingSpace)) {
+      const part = (second ?? "").toLowerCase();
+      const items: AutocompleteItem[] = [
+        { value: `${rawSub} refresh`, label: "refresh", description: "Refresh quotas from Magpie" },
+        { value: `${rawSub} reset`, label: "reset", description: "Redeem a Codex reset credit" },
+        ...cardFilterSuggestions(deps.store.snapshot).map(value => ({
+          value: `${rawSub} ${value}`,
+          label: value,
+          description: "Filter by provider/kind/alias",
+        })),
+      ].filter(item => item.label.toLowerCase().startsWith(part));
+      return items.length ? items : null;
+    }
+    if (second === "refresh" || second === "reset") {
+      const part = (third ?? "").toLowerCase();
+      const items = cardFilterSuggestions(deps.store.snapshot)
+        .filter(value => value.toLowerCase().startsWith(part))
+        .map(value => ({ value: `${rawSub} ${second} ${value}`, label: value }));
+      return items.length ? items : null;
+    }
+    return null;
+  }
+
+  if (sub === "model") {
+    const query = prefix.trimStart().slice(rawSub!.length).trim();
+    const models = deps.store.client.catalog;
+    const scored = models
+      .map(model => {
+        const display = model.magpie_label || model.display_name || model.name || model.id;
+        if (!query) return { model, display, score: 0 };
+        const match = fuzzyMatch(query, `${model.id} ${display}`);
+        return match.matches ? { model, display, score: match.score } : null;
+      })
+      .filter((entry): entry is NonNullable<typeof entry> => entry !== null)
+      .sort((a, b) => a.score - b.score || a.model.id.localeCompare(b.model.id))
+      .slice(0, 30);
+    return scored.length
+      ? scored.map(({ model, display }) => ({
+          value: `${rawSub} ${model.id}`,
+          label: model.id,
+          description: display !== model.id ? display : undefined,
+        }))
+      : null;
+  }
+
+  if (sub === "groups") {
+    if (tokens.length === 1 || (tokens.length === 2 && !hasTrailingSpace)) {
+      const part = (second ?? "").toLowerCase();
+      const items = [{ value: `${rawSub} recheck`, label: "recheck", description: "Probe all routing groups" }]
+        .filter(item => item.label.startsWith(part));
+      return items.length ? items : null;
+    }
+    return null;
+  }
+
+  if (sub === "codex") {
+    if (tokens.length === 1 || (tokens.length === 2 && !hasTrailingSpace)) {
+      const part = (second ?? "").toLowerCase();
+      const items = [
+        { value: `${rawSub} status`, label: "status", description: "Show openai-codex takeover status" },
+        { value: `${rawSub} on`, label: "on", description: "Route openai-codex through Magpie" },
+        { value: `${rawSub} off`, label: "off", description: "Restore Pi's own openai-codex provider" },
+      ].filter(item => item.label.startsWith(part));
+      return items.length ? items : null;
+    }
+    return null;
+  }
+
+  return null;
+}
+
+async function resetUsage(
+  store: UsageStore,
+  cards: MagpieQuotaCard[],
+  ctx: ExtensionCommandContext,
+): Promise<void> {
+  const candidates = cards.filter(card => card.resets && card.resets.count > 0 && !card.resets.byWindow);
+  if (!candidates.length) {
+    ctx.ui.notify("No Codex accounts with available reset credits.", "warning");
+    return;
+  }
+  let selected = candidates[0]!;
+  if (candidates.length > 1) {
+    const choices = candidates.map(card => maskEmails(`${card.alias || card.name} (${card.user || card.provider})`));
+    const choice = await ctx.ui.select("Reset which Codex account?", choices);
+    if (!choice) return;
+    selected = candidates[choices.indexOf(choice)]!;
+  }
+  const result = await runCodexReset(store.client, selected, ctx.ui);
+  if (result.cards.length) store.replaceAll(result.cards);
+}
+
+async function recheckGroups(
+  store: UsageStore,
+  groups: Groups,
+  ctx: ExtensionCommandContext,
+  onlyOff: boolean,
+): Promise<string[]> {
+  const now = Date.now();
+  const groupModels = ctx.modelRegistry.getAvailable().filter(model =>
+    model.provider === "magpie" &&
+    isGroup(model.id) &&
+    (!onlyOff || getGroupOff(groups, model.id, now)),
+  );
+  const lines = await Promise.all(groupModels.map(async model => {
+    const answer = await store.client.probeGroup(model.id).catch(() => undefined);
+    if (answer) recordGroupResponse(groups, model.id, answer.status, answer.headers, Date.now());
+    const state = getGroupOff(groups, model.id, Date.now());
+    const checked = answer && (answer.status === 402 || answer.status === 429 || (answer.status >= 200 && answer.status < 300));
+    const statusParts = [
+      !checked ? `not checked${answer ? ` (HTTP ${answer.status})` : ""}` : "",
+      state ? formatGroupOff(state, Date.now()) : checked ? "on" : "",
+    ].filter(Boolean);
+    return `${model.id}: ${statusParts.join(", ")}`;
+  }));
+  return lines;
+}
+
+async function handleQuota(args: string[], deps: MagpieCommandDeps, ctx: ExtensionCommandContext): Promise<void> {
+  const { store, groups, getRoute, onStateChanged } = deps;
+  const words = [...args];
+  const operation = words[0] === "refresh" || words[0] === "reset" ? words.shift() : undefined;
+  const query = words.join(" ").trim();
+  const select = (items: MagpieQuotaCard[]) => query ? items.filter(card => matchesCard(card, query)) : items;
+
+  let cards = await store.get(undefined, operation === "refresh");
+  if (query && !select(cards).length) {
+    throw new Error(`Unknown subscription "${query}". Use a provider id, name, alias, pin or kind.`);
+  }
+
+  if (!ctx.hasUI || ctx.mode !== "tui") {
+    if (operation === "refresh") cards = await store.refresh(select(cards));
+    const text = select(cards).map(card => formatCard(card)).join("\n\n") || "No Magpie quota data available.";
+    ctx.ui.notify(text, "info");
+    if (operation === "reset") ctx.ui.notify("Codex reset requires interactive mode.", "warning");
+    return;
+  }
+
+  if (operation === "refresh") {
+    cards = await store.refresh(select(cards));
+    if (groups.size) {
+      const checked = await recheckGroups(store, groups, ctx, true);
+      if (checked.length) ctx.ui.notify(`Groups rechecked:\n${checked.join("\n")}`, "info");
+    }
+    onStateChanged(ctx);
+  } else if (operation === "reset") {
+    await resetUsage(store, select(cards), ctx);
+    onStateChanged(ctx);
+  }
+
+  while (true) {
+    cards = await store.get();
+    const visible = select(cards);
+    const action = await ctx.ui.custom<DashboardAction>((tui, theme, _kb, done) =>
+      new QuotasComponent(theme, visible, getRoute(), done, () => tui.requestRender()),
+    );
+    if (!action || action === "close") break;
+    try {
+      if (action === "refresh") {
+        await store.refresh(visible);
+        if (groups.size) await recheckGroups(store, groups, ctx, true);
+      } else {
+        await resetUsage(store, visible, ctx);
+      }
+      onStateChanged(ctx);
+    } catch (error) {
+      ctx.ui.notify(error instanceof Error ? error.message : String(error), "error");
+    }
+  }
+}
+
+export function registerMagpieCommand(pi: ExtensionAPI, deps: MagpieCommandDeps): void {
+  pi.registerCommand("magpie", {
+    description: "Magpie gateway: /magpie [quota|model|refresh|groups|codex]",
+    getArgumentCompletions(prefix) {
+      return buildArgumentCompletions(prefix, deps);
+    },
+    async handler(args, ctx) {
+      try {
+        const trimmed = args.trim();
+        const words = trimmed ? trimmed.split(/\s+/) : [];
+        const sub = (words[0] ?? "quota").toLowerCase();
+        const rest = words.slice(1);
+
+        if (sub === "quota" || sub === "usage") {
+          await handleQuota(rest, deps, ctx);
+          return;
+        }
+
+        if (sub === "model") {
+          await pickMagpieModel(pi, ctx, rest.join(" "), id => getGroupOff(deps.groups, id));
+          return;
+        }
+
+        if (sub === "refresh") {
+          const beforeIds = new Set(deps.store.client.catalog.map(m => m.id));
+          await ctx.modelRegistry.refresh({ providers: ["magpie"], allowNetwork: true });
+          const afterIds = new Set(deps.store.client.catalog.map(m => m.id));
+          const added = [...afterIds].filter(id => !beforeIds.has(id)).length;
+          const removed = [...beforeIds].filter(id => !afterIds.has(id)).length;
+          const cards = await deps.store.refresh();
+          deps.onStateChanged(ctx);
+          ctx.ui.notify(
+            `Magpie refreshed: ${afterIds.size} models (+${added} / -${removed}), ${cards.length} quota card${cards.length === 1 ? "" : "s"}.`,
+            "info",
+          );
+          return;
+        }
+
+        if (sub === "groups") {
+          const op = rest[0]?.toLowerCase();
+          if (op && op !== "recheck") {
+            ctx.ui.notify("Usage: /magpie groups [recheck]", "error");
+            return;
+          }
+          const models = ctx.modelRegistry.getAvailable().filter(model => model.provider === "magpie" && isGroup(model.id));
+          if (!models.length) {
+            ctx.ui.notify("No Magpie routing groups available.", "warning");
+            return;
+          }
+          const now = Date.now();
+          const lines = op === "recheck"
+            ? await recheckGroups(deps.store, deps.groups, ctx, false)
+            : models.map(model => {
+                const state = getGroupOff(deps.groups, model.id, now);
+                return `${model.id}: ${state ? formatGroupOff(state, now) : "on"}`;
+              });
+          deps.onStateChanged(ctx);
+          ctx.ui.notify(
+            `Magpie groups:\n${lines.join("\n")}`,
+            lines.some(line => / off |not checked/.test(line)) ? "warning" : "info",
+          );
+          return;
+        }
+
+        if (sub === "codex") {
+          const op = (rest[0] ?? "status").toLowerCase();
+          if (op === "status") {
+            const state = deps.store.client.servesCodex
+              ? `enabled (routing openai-codex through Magpie provider "${deps.store.client.codexProvider}")`
+              : "disabled (using Pi's own openai-codex provider)";
+            ctx.ui.notify(`openai-codex takeover: ${state}`, "info");
+            return;
+          }
+          if (op === "on" || op === "off") {
+            const message = await deps.setCodexEnabled(op === "on", ctx);
+            deps.onStateChanged(ctx);
+            ctx.ui.notify(message, "info");
+            return;
+          }
+          ctx.ui.notify("Usage: /magpie codex [status|on|off]", "error");
+          return;
+        }
+
+        ctx.ui.notify(`Unknown subcommand "${words[0]}". Use: quota, model, refresh, groups, codex.`, "error");
+      } catch (error) {
+        ctx.ui.notify(`Magpie error: ${error instanceof Error ? error.message : String(error)}`, "error");
+      }
+    },
+  });
+}

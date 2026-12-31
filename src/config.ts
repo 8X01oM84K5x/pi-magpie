@@ -1,0 +1,143 @@
+import { readFile } from "node:fs/promises";
+import { homedir } from "node:os";
+import { join } from "node:path";
+import { getAgentDir } from "@earendil-works/pi-coding-agent";
+
+export interface MagpieConfig {
+  baseUrl: string;
+  apiKey?: string;
+  authToken: string;
+  usageStatus: boolean;
+  quotaWarnings: boolean;
+  /** Serve Pi's built-in openai-codex provider through Magpie. */
+  openaiCodex: boolean;
+}
+
+interface MagpieFileConfig {
+  baseUrl?: unknown;
+  apiKey?: unknown;
+  usageStatus?: unknown;
+  quotaWarnings?: unknown;
+  openaiCodex?: unknown;
+}
+
+const DEFAULT_PORT = 3425;
+const LOCAL_KEY_PATTERN = /^local-[0-9a-f]{32,}$/i;
+const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "::1", "[::1]"]);
+
+export function isLoopbackHostname(hostname: string): boolean {
+  return LOOPBACK_HOSTS.has(hostname.toLowerCase());
+}
+
+export function magpieConfigDir(env: NodeJS.ProcessEnv = process.env, home = homedir()): string {
+  const xdg = env.XDG_CONFIG_HOME?.trim();
+  return xdg ? join(xdg, "magpie") : join(home, ".config", "magpie");
+}
+
+export function normalizeMagpieAddr(raw: string | undefined): string | undefined {
+  const trimmed = raw?.trim();
+  if (!trimmed) return undefined;
+  if (/^https?:\/\//i.test(trimmed)) return trimmed;
+  if (trimmed.startsWith(":")) return `http://127.0.0.1${trimmed}`;
+  if (trimmed.startsWith("0.0.0.0:")) return `http://127.0.0.1${trimmed.slice("0.0.0.0".length)}`;
+  if (trimmed.startsWith("[::]:")) return `http://127.0.0.1${trimmed.slice("[::]".length)}`;
+  if (trimmed.startsWith(":::")) return `http://127.0.0.1:${trimmed.slice(3)}`;
+  return `http://${trimmed}`;
+}
+
+async function readJsonObject(path: string, errorLabel: string, strict: boolean): Promise<Record<string, unknown>> {
+  try {
+    const value: unknown = JSON.parse(await readFile(path, "utf8"));
+    if (!value || typeof value !== "object" || Array.isArray(value)) {
+      if (!strict) return {};
+      throw new Error("expected a JSON object");
+    }
+    return value as Record<string, unknown>;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT" || !strict) return {};
+    throw new Error(`Invalid ${errorLabel} in ${path}`, { cause: error });
+  }
+}
+
+async function readLocalKey(magpieDir: string): Promise<string | undefined> {
+  try {
+    const value = (await readFile(join(magpieDir, "local-key"), "utf8")).trim();
+    return LOCAL_KEY_PATTERN.test(value) ? value : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function parseBoolEnv(value: string | undefined): boolean | undefined {
+  if (value === undefined) return undefined;
+  const normalized = value.trim().toLowerCase();
+  if (normalized === "1" || normalized === "true") return true;
+  if (normalized === "0" || normalized === "false") return false;
+  return false;
+}
+
+function normalizeBaseUrl(raw: string): { baseUrl: string; hostname: string } {
+  let url: URL;
+  try {
+    url = new URL(raw);
+  } catch (error) {
+    throw new Error(`Invalid Magpie URL "${raw}"`, { cause: error });
+  }
+  if (!["http:", "https:"].includes(url.protocol) || url.username || url.password || url.search || url.hash) {
+    throw new Error("MAGPIE_URL must be an HTTP(S) base URL without credentials, query or fragment");
+  }
+  const stripped = raw.replace(/\/+$/, "").replace(/\/v1$/i, "").replace(/\/+$/, "");
+  return { baseUrl: stripped, hostname: url.hostname };
+}
+
+/**
+ * Load extension settings read-only.
+ * Precedence: env > project `.pi/magpie.json` > global `<agentDir>/extensions/magpie.json` > Magpie settings.json > defaults.
+ * Never creates or modifies any files.
+ */
+export async function loadConfig(
+  cwd = process.cwd(),
+  agentDir = getAgentDir(),
+  env: NodeJS.ProcessEnv = process.env,
+  home = homedir(),
+): Promise<MagpieConfig> {
+  const globalCfg = await readJsonObject(join(agentDir, "extensions", "magpie.json"), "magpie settings", true) as MagpieFileConfig;
+  const projectCfg = await readJsonObject(join(cwd, ".pi", "magpie.json"), "magpie settings", true) as MagpieFileConfig;
+  const input: MagpieFileConfig = { ...globalCfg, ...projectCfg };
+
+  const magpieDir = magpieConfigDir(env, home);
+  const magpieSettings = await readJsonObject(join(magpieDir, "settings.json"), "magpie app settings", false);
+  const portValue = magpieSettings.port;
+  const validPort = typeof portValue === "number" && Number.isInteger(portValue) && portValue >= 1 && portValue <= 65535
+    ? portValue
+    : DEFAULT_PORT;
+
+  const envUrl = env.MAGPIE_URL ?? env.MAGPIE_GW_URL ?? normalizeMagpieAddr(env.MAGPIE_ADDR);
+  const rawBaseUrl = envUrl ?? (input.baseUrl === undefined ? `http://127.0.0.1:${validPort}` : input.baseUrl);
+  const rawApiKey = env.MAGPIE_API_KEY ?? env.MAGPIE_KEY ?? input.apiKey;
+
+  if (typeof rawBaseUrl !== "string" || (rawApiKey != null && typeof rawApiKey !== "string")) {
+    throw new Error("magpie baseUrl and apiKey must be strings");
+  }
+
+  const { baseUrl, hostname } = normalizeBaseUrl(rawBaseUrl);
+  const apiKey = rawApiKey?.trim() || undefined;
+
+  let localKey: string | undefined;
+  if (!apiKey && isLoopbackHostname(hostname) && magpieSettings.localKey === true) {
+    localKey = await readLocalKey(magpieDir);
+  }
+  const authToken = apiKey ?? (localKey ? `${localKey}-pi` : "magpie-pi");
+
+  const envCodex = parseBoolEnv(env.MAGPIE_OPENAI_CODEX);
+  const openaiCodex = envCodex !== undefined ? envCodex : input.openaiCodex !== false;
+
+  return {
+    baseUrl,
+    apiKey,
+    authToken,
+    usageStatus: input.usageStatus !== false,
+    quotaWarnings: input.quotaWarnings !== false,
+    openaiCodex,
+  };
+}

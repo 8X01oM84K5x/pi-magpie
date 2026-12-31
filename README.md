@@ -1,0 +1,76 @@
+# pi-magpie
+
+A first-class [**yetone/magpie**](https://github.com/yetone/magpie) extension for [Pi](https://pi.dev), combining:
+
+- **Zero-`models.json` dynamic catalog** (inspired by `pi-tribios`): registers `magpie` via `pi.registerProvider("magpie", ...)` with live discovery (`GET /v1/models`) and offline catalog persistence. Adding or removing models/providers/routing groups in Magpie updates Pi dynamically without ever editing `models.json`.
+- **Native `openai-codex` takeover** (inspired by `pi-tribios`, adapted to Magpie's `/backend-api/codex` internals): transparently routes Pi's built-in `openai-codex` provider through Magpie's Codex account pool (SSE and WebSocket) while keeping Pi's Codex models and stored `auth.json` untouched. Falls back automatically when Magpie is unreachable or has no enabled Codex account.
+- **Rich quota, credit, balance & reset tracking** (fusing `pi-tribios` + `@henryqw/pi-magpie`): shows `5h`, `weekly`, daily, credit package counts, prepaid balances, Claude extra-usage caps, Codex reset credits, active serving account, routing group fallbacks, and exhausted group states.
+- **Single unified `/magpie` command with Tab autocomplete**: no cluttered `/magpie-model`, `/magpie-quota`, or `/magpie-groups` commands.
+
+## Install
+
+```sh
+pi install /absolute/path/to/pi-magpie
+```
+
+Keep your Magpie gateway running (`magpie serve` or the desktop app; default `http://127.0.0.1:3425`).
+
+> Note: `yetone/magpie` automatically recognizes packages named `pi-magpie` and skips writing a static `providers.magpie` block into `models.json`.
+
+## Unified `/magpie` Command
+
+All interactive features live under one `/magpie` command with multi-level Tab completion:
+
+| Command | Description |
+| --- | --- |
+| `/magpie` or `/magpie quota [filter]` | Open the scrollable quota dashboard (`r` refresh + recheck off groups, `x` safe confirmed Codex reset, `↑/↓/PgUp/PgDn` scroll, `Esc/q` close). Alias: `/magpie usage`. |
+| `/magpie quota refresh [filter]` | Explicitly refresh quota readings from Magpie and recheck exhausted routing groups. |
+| `/magpie quota reset [filter]` | Refresh a Codex account, confirm its soonest-expiring reset credit, and redeem it safely. |
+| `/magpie model [query]` | Live-refresh the Magpie catalog and switch by exact ID or fuzzy-filtered TUI picker (off groups badged & penalized). |
+| `/magpie refresh` | Refresh both the live model catalog (showing `+added / -removed`) and quota snapshots. |
+| `/magpie groups [recheck]` | Show routing group `on`/`off` states, or send minimal streamed probes to recheck groups. |
+| `/magpie codex [status\|on\|off]` | Inspect or dynamically toggle `openai-codex` takeover without `/reload`. |
+
+## Configuration
+
+Priority: environment variables > project `.pi/magpie.json` > global `<agentDir>/extensions/magpie.json` > Magpie's read-only `~/.config/magpie/settings.json` (`port`, `localKey`) > defaults (`http://127.0.0.1:3425`).
+
+No config files are ever auto-created or modified.
+
+```sh
+export MAGPIE_URL=http://127.0.0.1:3425      # or MAGPIE_GW_URL / MAGPIE_ADDR
+export MAGPIE_API_KEY=sk-magpie-...          # optional for loopback; required for LAN or Codex resets
+export MAGPIE_OPENAI_CODEX=1                 # 1/true (default) or 0/false
+```
+
+Or `.pi/magpie.json`:
+
+```json
+{
+  "baseUrl": "http://127.0.0.1:3425",
+  "usageStatus": true,
+  "quotaWarnings": true,
+  "openaiCodex": true
+}
+```
+
+## Native `openai-codex` Takeover
+
+When `openaiCodex` is enabled and Magpie reports an active Codex account (`GET /v1/magpie/accounts`):
+
+- Pi's `openai-codex` provider is overridden to point at `${baseUrl}/backend-api` with an `atob`-safe HS256 JWT placeholder and Magpie's token in `x-api-key`.
+- A `before_provider_request` hook rewrites bare `openai-codex` model IDs (e.g. `gpt-5.6-luna`) to `${codexProvider}/${model}` (e.g. `codex/gpt-5.6-luna`) so Magpie always routes through its Codex account pool even when only one account is enabled.
+- Your existing ChatGPT login in Pi's `auth.json` is never sent to Magpie or modified.
+
+## Development
+
+```sh
+npm install
+npm run typecheck
+npm run lint
+npm test
+```
+
+## Credits
+
+Combines ideas and patterns from [`pi-tribios`](https://github.com/femiriss/pi-tribios) (derived from `@kaishin/pi-usage`) and [`@henryqw/pi-magpie`](https://pi.dev/packages/@henryqw/pi-magpie) targeting [`yetone/magpie`](https://github.com/yetone/magpie).
