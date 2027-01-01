@@ -40,13 +40,19 @@ All interactive features live under one `/magpie` command with multi-level Tab c
 | `/magpie codex [status\|on\|off]` | Inspect or dynamically toggle `openai-codex` takeover without `/reload`. |
 | `/magpie mcp [status\|on\|off\|reconnect\|pi\|all]` | Inspect, toggle, reconnect, or switch scope (`/mcp/magpie/hub/pi` vs `/mcp/magpie/hub`) for Magpie's MCP router. |
 | `/magpie skills [status\|on\|off\|refresh\|router\|direct\|pi\|all]` | Inspect, toggle, refresh, switch mode (`router` vs `direct`), or switch scope (`pi` vs `all`) for Magpie's skills router. |
-| `/magpie settings` | Preview the quota footer and edit persistent preferences for warnings, Codex, MCP and skills. |
+| `/magpie settings` | Preview the quota footer and edit persistent preferences for footer layout, quota display, warnings, Codex, MCP and skills. |
 
 ## Quota footer and settings
 
 Open `/magpie settings`. Use `Tab` and `Shift+Tab` to switch sections, `↑` and `↓` to select a row, and `←`, `→` or `Space` to change its value. The preview uses sample quotas. `Enter` saves changes across all sections. `Esc` discards them.
 
-The circles `○ ◔ ◑ ◕ ●` show increasing **remaining** quota. `○` means exhausted and `?` means no reading yet. `5h` and `7d` identify the five-hour and weekly limits. The footer uses Pi's existing `magpie-usage` status slot, so it can share a row with other extensions.
+The **Quota display** row on the Footer page switches between `Remaining` (default) and `Used`. It applies to the footer percentages and circles, the `/magpie quota` dashboard, and the percentage bars and gauges. With the sample quotas, `18%` remaining is shown as `82%` used; the live preview updates as you toggle the row, and stays hidden while Usage status is off.
+
+Colors always follow **remaining** quota, regardless of display mode: at or below `50%` remaining is yellow, and at or below `25%` remaining is red. In `Remaining` mode, filled gauges (circles, footer bars and dashboard bars) indicate quota left; in `Used` mode, the same gauges fill as quota is spent. Quota warnings keep their own independent thresholds and are not changed by this selector.
+
+The `/magpie quota` dashboard shows each percentage window with its reset countdown, for example `5h 23% │ 3h 44m` and `weekly 87% │ 6d 07h` in `Remaining` mode (the same windows read `5h 77% │ 3h 44m` and `weekly 13% │ 6d 07h` in `Used` mode).
+
+The circles `○ ◔ ◑ ◕ ●` show increasing **remaining** quota in `Remaining` mode and increasing **used** quota in `Used` mode. `○` means exhausted and `?` means no reading yet. `5h` and `7d` identify the five-hour and weekly limits. The footer uses Pi's existing `magpie-usage` status slot, so it can share a row with other extensions.
 
 The shorter layouts show one active account. `+2` means two more accounts match, and `⚠ 2` means two additional warnings. Adaptive and minimal modes keep balances and reset credits in `/magpie` when percentage gauges are available.
 
@@ -85,6 +91,7 @@ Or `.pi/magpie.json`:
   "usageStatus": true,
   "statusMode": "adaptive",
   "showProvider": true,
+  "quotaDisplay": "remaining",
   "quotaWarnings": true,
   "openaiCodex": true,
   "mcpRouter": true,

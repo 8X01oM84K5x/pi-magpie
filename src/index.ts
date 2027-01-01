@@ -86,7 +86,12 @@ export default async function magpie(pi: ExtensionAPI): Promise<void> {
       codexProvider: client.codexProvider,
     });
     const groupOff = ctx.model?.provider === "magpie" ? getGroupOff(groups, ctx.model.id) : undefined;
-    const display = { mode: config.statusMode, showProvider: config.showProvider, theme: ctx.ui.theme };
+    const display = {
+      mode: config.statusMode,
+      showProvider: config.showProvider,
+      quotaDisplay: config.quotaDisplay,
+      theme: ctx.ui.theme,
+    };
     const text = formatStatus({
       ...display,
       activeCards: active.length ? active : (cards.length && !groupOff ? [] : cards),

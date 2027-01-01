@@ -32,6 +32,7 @@ function baseValues(overrides: Partial<MagpieSettings> = {}): MagpieSettings {
     usageStatus: true,
     statusMode: "adaptive",
     showProvider: true,
+    quotaDisplay: "remaining",
     quotaWarnings: true,
     openaiCodex: true,
     mcpRouter: true,
@@ -101,6 +102,8 @@ describe("Magpie settings TUI", () => {
     expect(initial).toContain("Status mode");
     expect(initial).toContain("Adaptive");
     expect(initial).toContain("Show provider");
+    expect(initial).toContain("Quota display");
+    expect(initial).toContain("Remaining");
     expect(initial).toContain("Quota warnings");
     expect(initial).toContain("Preview");
 
@@ -138,6 +141,67 @@ describe("Magpie settings TUI", () => {
 
     view.handleInput(KEYS.escape);
     await expect(harness.result).resolves.toBeUndefined();
+  });
+
+  it("cycles quota display with a live inverted preview", async () => {
+    const harness = openHarness(baseValues());
+    const remaining = formatStatus({
+      activeCards: [sampleCard()],
+      theme,
+      mode: "adaptive",
+      showProvider: true,
+      quotaDisplay: "remaining",
+    });
+    expect(remaining).toContain("18%");
+    expect(harness.render()).toContain(remaining);
+
+    const view = harness.component();
+    view.handleInput(KEYS.down);
+    view.handleInput(KEYS.down);
+    view.handleInput(KEYS.down);
+    expect(harness.render()).toContain("Quota display");
+    expect(harness.render()).toContain("Remaining");
+    view.handleInput(KEYS.right);
+
+    const used = formatStatus({
+      activeCards: [sampleCard()],
+      theme,
+      mode: "adaptive",
+      showProvider: true,
+      quotaDisplay: "used",
+    });
+    expect(used).toContain("82% used");
+    const rendered = harness.render();
+    expect(rendered).toContain("Used");
+    expect(rendered).toContain(used);
+    expect(rendered).toContain("18% remaining → 82% used");
+
+    for (const width of [60, 24, 12, 1]) {
+      for (const line of view.render(width)) {
+        expect(visibleWidth(line)).toBeLessThanOrEqual(width);
+      }
+    }
+
+    view.handleInput(KEYS.enter);
+    await expect(harness.result).resolves.toEqual({ quotaDisplay: "used" });
+  });
+
+  it("ignores quota display changes when the project locks it", async () => {
+    const values = baseValues();
+    const harness = openHarness(values, { quotaDisplay: ".pi/magpie.json" });
+    const view = harness.component();
+    view.handleInput(KEYS.down);
+    view.handleInput(KEYS.down);
+    view.handleInput(KEYS.down);
+    expect(harness.render(100)).toContain("locked by .pi/magpie.json");
+    view.handleInput(KEYS.right);
+    view.handleInput(KEYS.space);
+    const rendered = harness.render(100);
+    expect(rendered).toContain("Quota display");
+    expect(rendered).toContain("Remaining");
+    expect(rendered).not.toContain("Used");
+    view.handleInput(KEYS.enter);
+    await expect(harness.result).resolves.toEqual({});
   });
 
   it("moves between sections and rows, cycles values, and saves only changed keys", async () => {

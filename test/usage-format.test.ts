@@ -5,7 +5,7 @@ import { formatStatus } from "../src/extensions/usage-status/format-status.js";
 import { formatCard } from "../src/extensions/usage-tool/format.js";
 import type { MagpieQuotaCard } from "../src/types/magpie.js";
 import { maskEmails } from "../src/utils/privacy.js";
-import { assessWindow, remainingPercent } from "../src/utils/quotas-severity.js";
+import { assessWindow, displayedPercent, quotaColor, remainingPercent } from "../src/utils/quotas-severity.js";
 
 const mockTheme = {
   fg: (_color: string, text: string) => text,
@@ -234,6 +234,144 @@ describe("quota formatting, status, warnings and dashboard", () => {
     expect(formatStatus({ activeCards: [card] })).toBe("Claude  5h ◔ <1%  7d ?");
   });
 
+  it("maps quota colors at 25/50 boundaries and clamps displayed percent", () => {
+    expect(quotaColor(0)).toBe("error");
+    expect(quotaColor(25)).toBe("error");
+    expect(quotaColor(26)).toBe("warning");
+    expect(quotaColor(50)).toBe("warning");
+    expect(quotaColor(51)).toBe("success");
+    expect(quotaColor(100)).toBe("success");
+
+    expect(displayedPercent(80)).toBe(80);
+    expect(displayedPercent(80, "remaining")).toBe(80);
+    expect(displayedPercent(80, "used")).toBe(20);
+    expect(displayedPercent(25, "used")).toBe(75);
+    expect(displayedPercent(-5)).toBe(0);
+    expect(displayedPercent(120)).toBe(100);
+    expect(displayedPercent(120, "used")).toBe(0);
+    expect(displayedPercent(-5, "used")).toBe(100);
+  });
+
+  it("switches footer percentages, circles, bars and low summaries to used direction", () => {
+    const now = Date.now();
+    const card = makeCard("Claude", [
+      { name: "5 hours", remaining: 80 },
+      { name: "Weekly", remaining: 20 },
+    ], {}, now);
+
+    expect(formatStatus({ activeCards: [card], quotaDisplay: "used", now }))
+      .toBe("Claude  5h ◔  7d ◕ 80% used");
+    expect(formatStatus({ activeCards: [card], mode: "compact", quotaDisplay: "used", now }))
+      .toBe("Claude  5h ◔ 20% used  7d ◕ 80% used");
+    expect(formatStatus({ activeCards: [card], mode: "minimal", quotaDisplay: "used", now }))
+      .toBe("Claude  5h ◔  7d ◕");
+    expect(formatStatus({ activeCards: [card], mode: "bar", quotaDisplay: "used", now }))
+      .toBe("Claude  5h █░░░ 20% used  7d ███░ 80% used");
+
+    const low = makeCard("Claude", [{ name: "5 hours", remaining: 18 }], {}, now);
+    expect(formatStatus({ activeCards: [low], quotaDisplay: "used", now }))
+      .toBe("Claude  5h ◕ 82% used");
+
+    const mixed = makeCard("Claude", [
+      { name: "5 hours", remaining: 100, notReadSince: new Date(now - 60_000).toISOString() },
+      { name: "Weekly" },
+      { name: "Daily", unlimited: true },
+      { name: "Wallet", balance: 500, unit: "pts" },
+    ], {}, now);
+    expect(formatStatus({ activeCards: [mixed], mode: "compact", quotaDisplay: "used", now }))
+      .toBe("Claude  5h ?  7d ?  1d ∞  Wallet 500 pts");
+  });
+
+  it("applies used direction to classic cards, counted amounts and low-elsewhere summary", () => {
+    const now = Date.now();
+    const active = makeCard("Claude", [
+      { name: "5 hours", remaining: 80 },
+      { name: "Usage credits", amount: 15, limit: 100, unit: "USD" },
+      { name: "Credits", amount: 250, limit: 1000, unit: "credits" },
+      { name: "Wallet", balance: 500, unit: "pts" },
+    ], { balance: "$42.50", resets: { count: 2 } }, now);
+    const low = makeCard("Claude", [{ name: "Weekly", remaining: 10 }], { alias: "work" }, now);
+
+    const remaining = formatStatus({
+      activeCards: [active],
+      allCards: [active, low],
+      mode: "classic",
+      now,
+    });
+    expect(remaining).toContain("5h:80%");
+    expect(remaining).toContain("Usage credits:85/100");
+    expect(remaining).toContain("Credits:750/1000");
+    expect(remaining).toContain("Wallet:500 pts");
+    expect(remaining).toContain("bal:$42.50");
+    expect(remaining).toContain("resets:2");
+    expect(remaining).toContain("low: work weekly 10%");
+
+    const used = formatStatus({
+      activeCards: [active],
+      allCards: [active, low],
+      mode: "classic",
+      quotaDisplay: "used",
+      now,
+    });
+    expect(used).toBe(
+      "Claude 5h:20% used Usage credits:15/100 used Credits:250/1000 used Wallet:500 pts bal:$42.50 resets:2 · low: work weekly 90% used",
+    );
+  });
+
+  it("colors percentage values by real remaining in both directions", () => {
+    const now = Date.now();
+    const calls: Array<[string, string]> = [];
+    const theme = {
+      fg: (color: string, text: string) => {
+        calls.push([color, text]);
+        return text;
+      },
+    };
+    const cases: Array<[number, string, string]> = [
+      [25, "error", "◕ 75% used"],
+      [26, "warning", "◕ 74% used"],
+      [50, "warning", "◑ 50% used"],
+      [51, "success", "◑ 49% used"],
+    ];
+    for (const [remaining, color, value] of cases) {
+      calls.length = 0;
+      const card = makeCard("Claude", [{ name: "5 hours", remaining }], {}, now);
+      expect(formatStatus({ activeCards: [card], mode: "compact", quotaDisplay: "used", theme, now }))
+        .toBe(`Claude  5h ${value}`);
+      expect(calls).toContainEqual([color, value]);
+    }
+
+    calls.length = 0;
+    const healthy = makeCard("Claude", [{ name: "5 hours", remaining: 80 }], {}, now);
+    expect(formatStatus({ activeCards: [healthy], mode: "compact", theme, now }))
+      .toBe("Claude  5h ◕ 80%");
+    expect(calls).toContainEqual(["success", "◕ 80%"]);
+  });
+
+  it("keeps pace warnings and reset countdown based on real remaining in used mode", () => {
+    const now = Date.now();
+    const paceRisk = makeCard("Claude", [
+      { name: "5 hours", remaining: 65, resetsAt: new Date(now + 270 * 60_000).toISOString() },
+    ], {}, now);
+    expect(assessWindow(paceRisk, paceRisk.windows[0]!, now).severity).toBe("high");
+    expect(formatStatus({ activeCards: [paceRisk], now }))
+      .toBe("Claude  5h ◕ 65% ↻ 4h 30m");
+    expect(formatStatus({ activeCards: [paceRisk], quotaDisplay: "used", now }))
+      .toBe("Claude  5h ◑ 35% used ↻ 4h 30m");
+
+    const calls: Array<[string, string]> = [];
+    const theme = {
+      fg: (color: string, text: string) => {
+        calls.push([color, text]);
+        return text;
+      },
+    };
+    expect(formatStatus({ activeCards: [paceRisk], quotaDisplay: "used", theme, now }))
+      .toBe("Claude  5h ◑ 35% used ↻ 4h 30m");
+    expect(calls).toContainEqual(["success", "◑ 35% used"]);
+    expect(calls).toContainEqual(["dim", "↻ 4h 30m"]);
+  });
+
   it("supports compact, minimal and bar variants", () => {
     const now = Date.now();
     const normal = makeCard("Claude", [
@@ -396,7 +534,7 @@ describe("quota formatting, status, warnings and dashboard", () => {
     const low = makeCard("Claude", [{ name: "5 hours", remaining: 18 }], {}, now);
     expect(formatStatus({ activeCards: [low], theme, now })).toBe("Claude  5h ◔ 18%");
     expect(calls).toContainEqual(["dim", "5h"]);
-    expect(calls).toContainEqual(["warning", "◔ 18%"]);
+    expect(calls).toContainEqual(["error", "◔ 18%"]);
 
     calls.length = 0;
     const high = makeCard("Claude", [

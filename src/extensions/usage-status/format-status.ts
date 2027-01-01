@@ -1,18 +1,19 @@
 import type { Theme } from "@earendil-works/pi-coding-agent";
-import type { StatusMode } from "../../config.js";
+import type { QuotaDisplay, StatusMode } from "../../config.js";
 import { formatGroupOff, isGroup, type GroupOff } from "../../lib/groups.js";
 import { cardKey } from "../../lib/usage.js";
 import type { MagpieQuotaCard, MagpieQuotaWindow, MagpieSessionRoute } from "../../types/magpie.js";
 import { maskEmails } from "../../utils/privacy.js";
 import {
   assessWindow,
+  displayedPercent,
   formatTimeRemaining,
   isPercentWindow,
   isUnreadSinceReset,
   parseIsoMs,
+  quotaColor,
   remainingPercent,
   windowLabel,
-  type RiskSeverity,
 } from "../../utils/quotas-severity.js";
 
 const LOW_ELSEWHERE_THRESHOLD = 20;
@@ -62,12 +63,12 @@ function lowElsewhereEntries(
   return lows;
 }
 
-function lowElsewhereSummary(lows: LowElsewhere[]): string {
+function lowElsewhereSummary(lows: LowElsewhere[], display: QuotaDisplay): string {
   if (!lows.length) return "";
   const first = lows[0]!;
   const who = first.card.alias || first.card.provider;
   const more = lows.length > 1 ? ` +${lows.length - 1}` : "";
-  return `low: ${who} ${first.label} ${Math.round(first.remaining)}%${more}`;
+  return `low: ${who} ${first.label} ${percentText(first.remaining, display)}${more}`;
 }
 
 function compactWindowLabel(window: Pick<MagpieQuotaWindow, "name" | "pool">): string {
@@ -76,25 +77,28 @@ function compactWindowLabel(window: Pick<MagpieQuotaWindow, "name" | "pool">): s
     .replace(/^daily(?= \(|$)/, "1d");
 }
 
-function remainingCircle(remaining: number): string {
-  if (remaining <= 0) return "○";
-  if (remaining <= 25) return "◔";
-  if (remaining <= 50) return "◑";
-  if (remaining < 90) return "◕";
+function percentText(remaining: number, display: QuotaDisplay): string {
+  const percent = displayedPercent(remaining, display);
+  const text = percent > 0 && percent < 1 ? "<1%" : `${Math.round(percent)}%`;
+  return display === "used" ? `${text} used` : text;
+}
+
+function countedValue(window: Pick<MagpieQuotaWindow, "amount" | "limit">, display: QuotaDisplay): number {
+  const value = display === "used" ? window.amount! : window.limit! - window.amount!;
+  return Math.max(0, Math.round(value));
+}
+
+function remainingCircle(percent: number): string {
+  if (percent <= 0) return "○";
+  if (percent <= 25) return "◔";
+  if (percent <= 50) return "◑";
+  if (percent < 90) return "◕";
   return "●";
 }
 
-function renderBar(remaining: number): string {
-  const filled = Math.max(0, Math.min(BAR_WIDTH, Math.round((remaining / 100) * BAR_WIDTH)));
+function renderBar(percent: number): string {
+  const filled = Math.max(0, Math.min(BAR_WIDTH, Math.round((percent / 100) * BAR_WIDTH)));
   return `${"█".repeat(filled)}${"░".repeat(BAR_WIDTH - filled)}`;
-}
-
-function severityColor(severity: RiskSeverity): "error" | "warning" | "success" {
-  return severity === "critical" || severity === "high"
-    ? "error"
-    : severity === "warning"
-      ? "warning"
-      : "success";
 }
 
 function formatClassicCard(
@@ -102,6 +106,7 @@ function formatClassicCard(
   showProvider: boolean,
   now: number,
   colorize: Colorize,
+  display: QuotaDisplay,
 ): string {
   const title = showProvider ? card.alias || card.name : "";
   if (card.error) return colorize("warning", title ? `${title}: error` : "error");
@@ -113,8 +118,9 @@ function formatClassicCard(
       continue;
     }
     if (typeof window.limit === "number" && window.limit > 0 && typeof window.amount === "number") {
-      const left = Math.max(0, Math.round(window.limit - window.amount));
-      parts.push(`${label}:${left}/${Math.round(window.limit)}`);
+      const value = countedValue(window, display);
+      const suffix = display === "used" ? " used" : "";
+      parts.push(`${label}:${value}/${Math.round(window.limit)}${suffix}`);
       continue;
     }
     if (window.balance !== undefined) {
@@ -124,8 +130,7 @@ function formatClassicCard(
     }
     const remaining = remainingPercent(card, window);
     if (remaining === null) continue;
-    const severity = assessWindow(card, window, now).severity;
-    parts.push(colorize(severityColor(severity), `${label}:${Math.round(remaining)}%`));
+    parts.push(colorize(quotaColor(remaining), `${label}:${percentText(remaining, display)}`));
   }
   if (card.balance) parts.push(`bal:${card.balance}`);
   if (card.resets && card.resets.count > 0) parts.push(`resets:${card.resets.count}`);
@@ -139,13 +144,15 @@ function formatCompactWindow(
   mode: CompactMode,
   now: number,
   colorize: Colorize,
+  display: QuotaDisplay,
 ): string {
   const label = compactWindowLabel(window);
   if (isUnreadSinceReset(window)) return colorize("dim", `${label} ?`);
   if (typeof window.limit === "number" && window.limit > 0 && typeof window.amount === "number") {
-    const left = Math.max(0, Math.round(window.limit - window.amount));
+    const value = countedValue(window, display);
     const unit = window.unit ? ` ${window.unit}` : "";
-    return `${colorize("dim", label)} ${left}/${Math.round(window.limit)}${unit}`;
+    const suffix = display === "used" ? " used" : "";
+    return `${colorize("dim", label)} ${value}/${Math.round(window.limit)}${unit}${suffix}`;
   }
   if (window.balance !== undefined) {
     const unit = window.unit ? ` ${window.unit}` : "";
@@ -157,14 +164,15 @@ function formatCompactWindow(
   if (remaining === null) return colorize("dim", `${label} ?`);
 
   const severity = assessWindow(card, window, now).severity;
-  const pct = remaining > 0 && remaining < 1 ? "<1%" : `${Math.round(remaining)}%`;
+  const shown = displayedPercent(remaining, display);
+  const pct = percentText(remaining, display);
   let value: string;
-  if (mode === "minimal") value = remainingCircle(remaining);
-  else if (mode === "bar") value = `${renderBar(remaining)} ${pct}`;
-  else if (mode === "compact") value = `${remainingCircle(remaining)} ${pct}`;
+  if (mode === "minimal") value = remainingCircle(shown);
+  else if (mode === "bar") value = `${renderBar(shown)} ${pct}`;
+  else if (mode === "compact") value = `${remainingCircle(shown)} ${pct}`;
   else {
     const showPct = severity !== "none" || remaining <= 25;
-    value = showPct ? `${remainingCircle(remaining)} ${pct}` : remainingCircle(remaining);
+    value = showPct ? `${remainingCircle(shown)} ${pct}` : remainingCircle(shown);
   }
 
   const resetMs = parseIsoMs(window.resetsAt);
@@ -173,7 +181,7 @@ function formatCompactWindow(
     resetMs !== null && resetMs > now
     ? ` ${colorize("dim", `↻ ${formatTimeRemaining(resetMs, now)}`)}`
     : "";
-  return `${colorize("dim", label)} ${colorize(severityColor(severity), value)}${reset}`;
+  return `${colorize("dim", label)} ${colorize(quotaColor(remaining), value)}${reset}`;
 }
 
 function formatCompactCard(
@@ -182,6 +190,7 @@ function formatCompactCard(
   showProvider: boolean,
   now: number,
   colorize: Colorize,
+  display: QuotaDisplay,
 ): string {
   const title = showProvider ? card.alias || card.name : "";
   if (card.error) return colorize("warning", title ? `${title}: error` : "error");
@@ -192,7 +201,7 @@ function formatCompactCard(
   const windows = focus
     ? card.windows.filter(window => window.balance === undefined && !(window.limit && window.amount !== undefined))
     : card.windows;
-  const parts = windows.map(window => formatCompactWindow(card, window, mode, now, colorize));
+  const parts = windows.map(window => formatCompactWindow(card, window, mode, now, colorize, display));
   if (!focus) {
     if (card.balance) parts.push(`${colorize("dim", "bal:")}${card.balance}`);
     if (card.resets && card.resets.count > 0) parts.push(`${colorize("dim", "resets:")}${card.resets.count}`);
@@ -220,6 +229,7 @@ export interface FormatStatusOptions {
   now?: number;
   mode?: StatusMode;
   showProvider?: boolean;
+  quotaDisplay?: QuotaDisplay;
 }
 
 export function formatStatus(options: FormatStatusOptions): string {
@@ -233,6 +243,7 @@ export function formatStatus(options: FormatStatusOptions): string {
     now = Date.now(),
     mode = "adaptive",
     showProvider = true,
+    quotaDisplay = "remaining",
   } = options;
   const colorize: Colorize = (color, text) => (theme ? theme.fg(color, text) : text);
 
@@ -249,14 +260,16 @@ export function formatStatus(options: FormatStatusOptions): string {
 
   if (mode === "classic") {
     for (const card of activeCards) {
-      segments.push(formatClassicCard(card, showProvider, now, colorize));
+      segments.push(formatClassicCard(card, showProvider, now, colorize, quotaDisplay));
     }
-    const low = lowElsewhereSummary(lows);
-    if (low) segments.push(colorize("warning", low));
+    if (lows.length) {
+      const low = lowElsewhereSummary(lows, quotaDisplay);
+      segments.push(colorize(quotaColor(lows[0]!.remaining), low));
+    }
   } else {
     const [primary, ...hidden] = activeCards;
     if (primary) {
-      segments.push(formatCompactCard(primary, mode, showProvider, now, colorize));
+      segments.push(formatCompactCard(primary, mode, showProvider, now, colorize, quotaDisplay));
       if (hidden.length) segments.push(colorize("dim", `+${hidden.length}`));
     }
     let extraWarnings = lows.length;

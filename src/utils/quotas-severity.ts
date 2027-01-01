@@ -1,8 +1,20 @@
+import type { QuotaDisplay } from "../config.js";
 import type { MagpieQuotaCard, MagpieQuotaWindow } from "../types/magpie.js";
 
 export type RiskSeverity = "none" | "warning" | "high" | "critical";
 const ORDER: RiskSeverity[] = ["none", "warning", "high", "critical"];
 const DAY = 86_400_000;
+
+export function quotaColor(remaining: number): "success" | "warning" | "error" {
+  if (remaining <= 25) return "error";
+  if (remaining <= 50) return "warning";
+  return "success";
+}
+
+export function displayedPercent(remaining: number, display: QuotaDisplay = "remaining"): number {
+  const clamped = Math.max(0, Math.min(100, remaining));
+  return display === "used" ? 100 - clamped : clamped;
+}
 
 export function parseIsoMs(value: string | number | null | undefined): number | null {
   if (value == null) return null;

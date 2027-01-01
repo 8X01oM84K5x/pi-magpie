@@ -7,6 +7,7 @@ import { getAgentDir } from "@earendil-works/pi-coding-agent";
 export type MagpieTargetScope = "auto" | "pi" | "all";
 export type MagpieSkillsMode = "router" | "direct";
 export type StatusMode = "adaptive" | "compact" | "minimal" | "bar" | "classic";
+export type QuotaDisplay = "remaining" | "used";
 
 export interface MagpieConfig {
   baseUrl: string;
@@ -30,6 +31,8 @@ export interface MagpieConfig {
   statusMode?: StatusMode;
   /** Whether the status footer shows the active provider. */
   showProvider?: boolean;
+  /** Whether quota percentages show remaining or used quota. */
+  quotaDisplay?: QuotaDisplay;
 }
 
 export type MagpieSettings = Required<Omit<MagpieConfig, "baseUrl" | "apiKey" | "authToken">>;
@@ -150,6 +153,13 @@ function parseStatusMode(value: unknown): StatusMode | undefined {
   return undefined;
 }
 
+function parseQuotaDisplay(value: unknown): QuotaDisplay | undefined {
+  if (typeof value !== "string") return undefined;
+  const normalized = value.trim().toLowerCase();
+  if (normalized === "remaining" || normalized === "used") return normalized;
+  return undefined;
+}
+
 function parseFileBool(value: unknown): boolean | undefined {
   return typeof value === "boolean" ? value : undefined;
 }
@@ -218,6 +228,7 @@ const preferences: { [K in keyof MagpieSettings]: Preference<MagpieSettings[K]> 
   usageStatus: { fallback: true, parse: parseFileBool },
   statusMode: { fallback: "adaptive", parse: parseStatusMode },
   showProvider: { fallback: true, parse: parseFileBool },
+  quotaDisplay: { fallback: "remaining", parse: parseQuotaDisplay },
   quotaWarnings: { fallback: true, parse: parseFileBool },
   openaiCodex: { fallback: true, parse: parseFileBool, env: "MAGPIE_OPENAI_CODEX" },
   mcpRouter: { fallback: true, parse: parseFileBool, env: "MAGPIE_MCP" },

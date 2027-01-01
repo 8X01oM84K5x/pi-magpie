@@ -9,9 +9,8 @@ import { matchesCard, type UsageStore } from "../../lib/usage.js";
 import { runCodexReset } from "../../providers/codex-resets.js";
 import type { MagpieQuotaCard, MagpieSessionRoute } from "../../types/magpie.js";
 import { maskEmails } from "../../utils/privacy.js";
-import { formatCard } from "../usage-tool/format.js";
 import { pickMagpieModel } from "./components/model-picker.js";
-import { QuotasComponent, type DashboardAction } from "./components/quotas-display.js";
+import { formatQuotaCards, quotaDisplayHeading, QuotasComponent, type DashboardAction } from "./components/quotas-display.js";
 import { openSettings } from "./components/settings.js";
 
 const SUBCOMMANDS: Array<{ name: string; description: string }> = [
@@ -244,7 +243,11 @@ async function handleQuota(args: string[], deps: MagpieCommandDeps, ctx: Extensi
 
   if (!ctx.hasUI || ctx.mode !== "tui") {
     if (operation === "refresh") cards = await store.refresh(select(cards));
-    const text = select(cards).map(card => formatCard(card)).join("\n\n") || "No Magpie quota data available.";
+    const display = store.client.config.quotaDisplay ?? "remaining";
+    const body = formatQuotaCards(select(cards), { display, width: 100 });
+    const text = body.length
+      ? [`Magpie quotas · ${quotaDisplayHeading(display)}`, ...body].join("\n")
+      : "No Magpie quota data available.";
     ctx.ui.notify(text, "info");
     if (operation === "reset") ctx.ui.notify("Codex reset requires interactive mode.", "warning");
     return;
@@ -266,7 +269,14 @@ async function handleQuota(args: string[], deps: MagpieCommandDeps, ctx: Extensi
     cards = await store.get();
     const visible = select(cards);
     const action = await ctx.ui.custom<DashboardAction>((tui, theme, _kb, done) =>
-      new QuotasComponent(theme, visible, getRoute(), done, () => tui.requestRender()),
+      new QuotasComponent(
+        theme,
+        visible,
+        getRoute(),
+        done,
+        () => tui.requestRender(),
+        store.client.config.quotaDisplay,
+      ),
     );
     if (!action || action === "close") break;
     try {

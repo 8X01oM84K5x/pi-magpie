@@ -29,6 +29,10 @@ const SECTIONS: ReadonlyArray<{ id: SectionId; label: string }> = [
 ];
 
 const SCOPE_OPTIONS = ["auto", "pi", "all"] as const;
+const QUOTA_DISPLAY_HELP: Record<MagpieSettings["quotaDisplay"], string> = {
+  remaining: "Footer, dashboard and bars show remaining quota. Filled gauges mean quota left; colors follow remaining.",
+  used: "Footer, dashboard and bars show used quota. Filled gauges mean quota spent; colors still follow remaining.",
+};
 const MODE_HELP: Record<MagpieSettings["statusMode"], string> = {
   adaptive: "Show percentages when low or at risk. Add a countdown at high risk.",
   compact: "Show each circle with its remaining percentage.",
@@ -54,6 +58,12 @@ const SECTION_SETTINGS: Readonly<Record<SectionId, readonly SettingDef[]>> = {
       key: "showProvider",
       label: "Show provider",
       description: "Include the active provider name in the status line.",
+    },
+    {
+      key: "quotaDisplay",
+      label: "Quota display",
+      description: "Show remaining or used quota percentages.",
+      options: ["remaining", "used"],
     },
     {
       key: "quotaWarnings",
@@ -230,7 +240,11 @@ export async function openSettings(
         }
 
         const active = defs[selected];
-        const description = active.key === "statusMode" ? MODE_HELP[draft.statusMode] : active.description;
+        const description = active.key === "statusMode"
+          ? MODE_HELP[draft.statusMode]
+          : active.key === "quotaDisplay"
+            ? QUOTA_DISPLAY_HELP[draft.quotaDisplay]
+            : active.description;
         const details: string[] = [];
         const source = locked[active.key];
         const note = source ? `Read-only here. Set by ${source}.` : description;
@@ -241,11 +255,21 @@ export async function openSettings(
         const available = height - lines.length - help.length - 4;
         if (section === "footer" && available >= 2) {
           const preview = draft.usageStatus
-            ? formatStatus({ activeCards: [sample], theme, mode: draft.statusMode, showProvider: draft.showProvider })
+            ? formatStatus({
+                activeCards: [sample],
+                theme,
+                mode: draft.statusMode,
+                showProvider: draft.showProvider,
+                quotaDisplay: draft.quotaDisplay,
+              })
             : theme.fg("dim", "Footer hidden");
           const label = theme.bold(theme.fg("muted", "Preview"));
           if (visibleWidth(preview) + 12 <= width) lines.push("", `  ${label}   ${preview}`);
           else lines.push(`  ${label}`, `  ${preview}`);
+          if (draft.usageStatus && draft.quotaDisplay === "used" && available >= 3) {
+            const sampleRemaining = sample.windows[0]?.remaining ?? 0;
+            lines.push(`  ${theme.fg("dim", `Sample: ${sampleRemaining}% remaining → ${100 - sampleRemaining}% used`)}`);
+          }
         }
         if (lines.length + details.length + help.length + 4 <= height) {
           lines.push("", ...details);

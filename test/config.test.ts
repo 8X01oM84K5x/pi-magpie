@@ -43,6 +43,7 @@ describe("magpie config", () => {
       skillsScope: "auto",
       statusMode: "adaptive",
       showProvider: true,
+      quotaDisplay: "remaining",
     });
   });
 
@@ -108,6 +109,7 @@ describe("magpie config", () => {
       skillsScope: "all",
       statusMode: "adaptive",
       showProvider: true,
+      quotaDisplay: "remaining",
     });
 
     setRuntimeOverrides({ mcpRouter: false, skillsMode: "direct", openaiCodex: false });
@@ -119,7 +121,7 @@ describe("magpie config", () => {
     expect(applyRuntimeOverrides(cfg).mcpRouter).toBe(true);
   });
 
-  it("fills statusMode and showProvider from valid project/global values with adaptive/true defaults", async () => {
+  it("fills statusMode, showProvider and quotaDisplay from valid project/global values with adaptive/true/remaining defaults", async () => {
     const root = await makeTempDir();
     const agentDir = join(root, "agent");
     const projectDir = join(root, "project");
@@ -128,27 +130,30 @@ describe("magpie config", () => {
 
     await writeFile(
       join(agentDir, "extensions", "magpie.json"),
-      JSON.stringify({ statusMode: "compact", showProvider: false }),
+      JSON.stringify({ statusMode: "compact", showProvider: false, quotaDisplay: "used" }),
     );
     let cfg = await loadConfig(projectDir, agentDir, {}, root);
     expect(cfg.statusMode).toBe("compact");
     expect(cfg.showProvider).toBe(false);
+    expect(cfg.quotaDisplay).toBe("used");
 
     await writeFile(
       join(projectDir, ".pi", "magpie.json"),
-      JSON.stringify({ statusMode: "classic", showProvider: true }),
+      JSON.stringify({ statusMode: "classic", showProvider: true, quotaDisplay: "remaining" }),
     );
     cfg = await loadConfig(projectDir, agentDir, {}, root);
     expect(cfg.statusMode).toBe("classic");
     expect(cfg.showProvider).toBe(true);
+    expect(cfg.quotaDisplay).toBe("remaining");
 
     await writeFile(
       join(projectDir, ".pi", "magpie.json"),
-      JSON.stringify({ statusMode: "bogus", showProvider: "nope" }),
+      JSON.stringify({ statusMode: "bogus", showProvider: "nope", quotaDisplay: "bogus" }),
     );
     cfg = await loadConfig(projectDir, agentDir, {}, root);
     expect(cfg.statusMode).toBe("compact");
     expect(cfg.showProvider).toBe(false);
+    expect(cfg.quotaDisplay).toBe("used");
   });
 
   it("reports project and effective env locks with env winning", async () => {
@@ -168,6 +173,7 @@ describe("magpie config", () => {
         skillsScope: "pi",
         statusMode: "compact",
         showProvider: false,
+        quotaDisplay: "used",
       }),
     );
 
@@ -188,6 +194,7 @@ describe("magpie config", () => {
       skillsScope: ".pi/magpie.json",
       statusMode: ".pi/magpie.json",
       showProvider: ".pi/magpie.json",
+      quotaDisplay: ".pi/magpie.json",
     });
   });
 
@@ -204,13 +211,14 @@ describe("magpie config", () => {
     });
   });
 
-  it("extracts only the 10 non-secret settings with defaults", async () => {
+  it("extracts only the 11 non-secret settings with defaults", async () => {
     const root = await makeTempDir();
     const { values } = await loadSettings(join(root, "project"), join(root, "agent"), { MAGPIE_API_KEY: "secret" });
     expect(Object.keys(values).sort()).toEqual([
       "mcpRouter",
       "mcpScope",
       "openaiCodex",
+      "quotaDisplay",
       "quotaWarnings",
       "showProvider",
       "skillsMode",
@@ -221,6 +229,7 @@ describe("magpie config", () => {
     ]);
     expect(values.statusMode).toBe("adaptive");
     expect(values.showProvider).toBe(true);
+    expect(values.quotaDisplay).toBe("remaining");
     expect(values).not.toHaveProperty("baseUrl");
     expect(values).not.toHaveProperty("apiKey");
     expect(values).not.toHaveProperty("authToken");
@@ -243,7 +252,7 @@ describe("magpie config", () => {
       }),
     );
 
-    await saveSettings({ statusMode: "minimal", showProvider: false, mcpScope: "pi" }, agentDir);
+    await saveSettings({ statusMode: "minimal", showProvider: false, quotaDisplay: "used", mcpScope: "pi" }, agentDir);
 
     const saved = JSON.parse(await readFile(path, "utf8")) as Record<string, unknown>;
     expect(saved).toEqual({
@@ -254,6 +263,7 @@ describe("magpie config", () => {
       usageStatus: false,
       statusMode: "minimal",
       showProvider: false,
+      quotaDisplay: "used",
       mcpScope: "pi",
     });
     expect((await stat(path)).mode & 0o777).toBe(0o600);
@@ -262,6 +272,7 @@ describe("magpie config", () => {
     const cfg = await loadConfig(join(root, "project"), agentDir, {}, root);
     expect(cfg.statusMode).toBe("minimal");
     expect(cfg.showProvider).toBe(false);
+    expect(cfg.quotaDisplay).toBe("used");
     expect(cfg.mcpScope).toBe("pi");
     expect(cfg.usageStatus).toBe(false);
   });
@@ -303,6 +314,7 @@ describe("magpie config", () => {
     );
     expect(values.statusMode).toBe("compact");
     expect(values.showProvider).toBe(true);
+    expect(values.quotaDisplay).toBe("remaining");
     expect(values.mcpScope).toBe("pi");
     expect(values.skillsMode).toBe("direct");
 
@@ -327,6 +339,7 @@ describe("magpie config", () => {
     expect(saved).not.toHaveProperty("apiKey");
     expect(saved).not.toHaveProperty("authToken");
     expect(saved.statusMode).toBe("compact");
+    expect(saved.quotaDisplay).toBe("remaining");
     expect(saved.mcpScope).toBe("pi");
     expect(saved.skillsMode).toBe("direct");
   });

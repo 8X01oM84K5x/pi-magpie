@@ -47,10 +47,14 @@ it("applies only saved display changes immediately and never persists resolved c
   expect(existsSync(path)).toBe(false);
   expect(onStateChanged).not.toHaveBeenCalled();
 
-  ui.custom.mockResolvedValueOnce({ usageStatus: false, statusMode: "compact" });
+  ui.custom.mockResolvedValueOnce({ usageStatus: false, statusMode: "compact", quotaDisplay: "used" });
   await run();
-  expect(JSON.parse(await readFile(path, "utf8"))).toEqual({ usageStatus: false, statusMode: "compact" });
-  expect(config).toMatchObject({ usageStatus: false, statusMode: "compact" });
+  expect(JSON.parse(await readFile(path, "utf8"))).toEqual({
+    usageStatus: false,
+    statusMode: "compact",
+    quotaDisplay: "used",
+  });
+  expect(config).toMatchObject({ usageStatus: false, statusMode: "compact", quotaDisplay: "used" });
   expect(onStateChanged).toHaveBeenCalledOnce();
   expect(reload).not.toHaveBeenCalled();
 });
