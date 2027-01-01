@@ -103,3 +103,77 @@ it.each([
     await rm(directory, { recursive: true, force: true });
   }
 }, 45_000);
+
+it("routes hidden openai-codex/codex-auto-review side calls through Magpie with guardian header even when active model is another provider", async () => {
+  const server = await fakeMagpie();
+  const output = resolve(".test-output");
+  await mkdir(output, { recursive: true });
+  const directory = await mkdtemp(join(output, "pi-codex-review-"));
+  try {
+    const agent = join(directory, "agent");
+    await mkdir(agent);
+    // Simulates @buyong/pi-codex-auto-review cloning gpt-5.6-luna into codex-auto-review
+    // and calling ctx.modelRegistry.streamSimple() while the active model is magpie/claude/*.
+    const reviewerExt = join(directory, "auto-review-sim.ts");
+    await writeFile(reviewerExt, [
+      "export default function (pi) {",
+      "  pi.on('session_start', async (_event, ctx) => {",
+      "    const source = ctx.modelRegistry.find('openai-codex', 'gpt-5.6-luna');",
+      "    if (!source) throw new Error('missing openai-codex/gpt-5.6-luna');",
+      "    const reviewModel = { ...source, id: 'codex-auto-review', name: 'Codex Auto Review (openai-codex)' };",
+      "    const result = await ctx.modelRegistry.streamSimple(",
+      "      reviewModel,",
+      "      { messages: [{ role: 'user', content: 'review', timestamp: Date.now() }] },",
+      "      { reasoning: 'low', cacheRetention: 'none', disableContinuation: true },",
+      "    ).result();",
+      "    console.log('REVIEW_RESULT:' + JSON.stringify({ provider: result.provider, model: result.model, stopReason: result.stopReason, text: result.content.map(c => c.text ?? '').join('') }));",
+      "  });",
+      "}",
+    ].join("\n"));
+
+    const printRun = exec(PI_BIN, [
+      "--no-extensions", "--no-skills", "--no-prompt-templates", "--no-themes", "--no-context-files",
+      "--no-session", "-e", resolve("."), "-e", reviewerExt, "--model", "magpie/claude/claude-sonnet-5",
+      "-p", "hi",
+    ], {
+      cwd: directory,
+      timeout: 30_000,
+      env: {
+        ...process.env,
+        PI_CODING_AGENT_DIR: agent,
+        PI_OFFLINE: undefined,
+        NO_COLOR: "1",
+        MAGPIE_URL: server.baseUrl,
+        MAGPIE_API_KEY: "smoke-token",
+        MAGPIE_OPENAI_CODEX: "1",
+      },
+    });
+    printRun.child.stdin?.end();
+    const printed = await printRun;
+    const line = `${printed.stdout}\n${printed.stderr}`.split("\n").find(entry => entry.startsWith("REVIEW_RESULT:"));
+    expect(line).toBeDefined();
+    const payload = JSON.parse(line!.slice("REVIEW_RESULT:".length)) as {
+      provider: string;
+      model: string;
+      stopReason: string;
+      text: string;
+    };
+    expect(payload).toMatchObject({
+      provider: "openai-codex",
+      model: "codex-auto-review",
+      stopReason: "stop",
+      text: "through magpie (codex/codex-auto-review)",
+    });
+    expect(printed.stdout).toContain("main turn ok");
+    const calls = server.state.requests.filter(r => r.path === "/backend-api/codex/responses" && r.method === "POST");
+    expect(calls.length).toBeGreaterThan(0);
+    const reviewCall = calls.find(c => c.body.includes("codex/codex-auto-review"));
+    expect(reviewCall).toBeDefined();
+    expect(reviewCall?.apiKey).toBe("smoke-token");
+    expect(reviewCall?.subagent).toBe("guardian");
+    expect(reviewCall?.authorization).toBe(`Bearer ${codexToken("smoke-token")}`);
+  } finally {
+    await server.close();
+    await rm(directory, { recursive: true, force: true });
+  }
+}, 45_000);

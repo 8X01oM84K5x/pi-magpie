@@ -160,6 +160,7 @@ export async function fakeMagpie() {
       authorization: string | undefined;
       apiKey: string | undefined;
       session: string | undefined;
+      subagent: string | undefined;
       body: string;
     }>,
     error: undefined as { status: number; message: string } | undefined,
@@ -184,6 +185,7 @@ export async function fakeMagpie() {
       authorization: request.headers.authorization,
       apiKey: typeof request.headers["x-api-key"] === "string" ? request.headers["x-api-key"] : undefined,
       session: typeof request.headers["x-magpie-session"] === "string" ? request.headers["x-magpie-session"] : undefined,
+      subagent: typeof request.headers["x-openai-subagent"] === "string" ? request.headers["x-openai-subagent"] : undefined,
       body,
     });
     response.setHeader("Content-Type", "application/json");
@@ -285,6 +287,20 @@ export async function fakeMagpie() {
 
     if (path === "/v1/magpie/usage/requests" && method === "GET") {
       response.end(JSON.stringify({ rows: [], total: 0 }));
+      return;
+    }
+
+    if (path === "/v1/messages" && method === "POST") {
+      const events = [
+        { type: "message_start", message: { id: "msg_1", type: "message", role: "assistant", content: [], model: "claude-sonnet-5", usage: { input_tokens: 1, output_tokens: 1 } } },
+        { type: "content_block_start", index: 0, content_block: { type: "text", text: "" } },
+        { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "main turn ok" } },
+        { type: "content_block_stop", index: 0 },
+        { type: "message_delta", delta: { stop_reason: "end_turn" }, usage: { output_tokens: 1 } },
+        { type: "message_stop" },
+      ];
+      response.setHeader("Content-Type", "text/event-stream");
+      response.end(events.map(event => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`).join(""));
       return;
     }
 

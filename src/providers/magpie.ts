@@ -1,6 +1,6 @@
 import type { Api, Model } from "@earendil-works/pi-ai";
 import type { ProviderConfig, ProviderModelConfig } from "@earendil-works/pi-coding-agent";
-import type { MagpieClient } from "../lib/client.js";
+import { isCodexProvider, type MagpieClient } from "../lib/client.js";
 import type { MagpieCatalogModel } from "../types/magpie.js";
 
 const LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
@@ -43,8 +43,16 @@ function pickApi(model: MagpieCatalogModel): "openai-responses" | "anthropic-mes
   if (prefers === "/v1/messages") return "anthropic-messages";
   if (prefers === "/v1/chat/completions") return "openai-completions";
   const native = model.native_endpoints ?? [];
-  if (native.includes("/v1/responses")) return "openai-responses";
-  if (native.includes("/v1/messages")) return "anthropic-messages";
+  if (native.length > 0) {
+    if (native.includes("/v1/responses")) return "openai-responses";
+    if (native.includes("/v1/messages")) return "anthropic-messages";
+    return "openai-completions";
+  }
+  // When native_endpoints/magpie_prefers are stripped (e.g. named gateway keys or LAN access),
+  // keep Magpie Codex models on Responses natively instead of translating through Chat.
+  if ((model.owned_by && isCodexProvider(model.owned_by)) || /(?:^|\/)codex\/[^/]+$/i.test(model.id)) {
+    return "openai-responses";
+  }
   return "openai-completions";
 }
 

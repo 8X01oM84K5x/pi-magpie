@@ -59,7 +59,8 @@ Or `.pi/magpie.json`:
 When `openaiCodex` is enabled and Magpie reports an active Codex account (`GET /v1/magpie/accounts`):
 
 - Pi's `openai-codex` provider is overridden to point at `${baseUrl}/backend-api` with an `atob`-safe HS256 JWT placeholder and Magpie's token in `x-api-key`.
-- A `before_provider_request` hook rewrites bare `openai-codex` model IDs (e.g. `gpt-5.6-luna`) to `${codexProvider}/${model}` (e.g. `codex/gpt-5.6-luna`) so Magpie always routes through its Codex account pool even when only one account is enabled.
+- Payload rewriting runs directly inside the provider's `streamSimple` adapter, so bare `openai-codex` model IDs (e.g. `gpt-5.6-luna` and hidden side-call models like `codex-auto-review` used by `@buyong/pi-codex-auto-review`) are rewritten to `${codexProvider}/${model}` even when called via `ctx.modelRegistry.streamSimple()` while the active model is another provider.
+- Calls to `codex-auto-review` automatically include `x-openai-subagent: guardian` (when not already set) so Magpie treats them as guardian review side calls rather than overwriting the main thread's model.
 - Your existing ChatGPT login in Pi's `auth.json` is never sent to Magpie or modified.
 
 ## Development

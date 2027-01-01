@@ -9,7 +9,7 @@ import { MagpieClient } from "./lib/client.js";
 import { formatGroupOff, getGroupOff, isGroup, recordGroupResponse, type Groups } from "./lib/groups.js";
 import { resolveActiveCards, UsageStore } from "./lib/usage.js";
 import { providerConfig } from "./providers/magpie.js";
-import { CODEX_PROVIDER, codexProviderConfig, codexToken, rewriteCodexPayload } from "./providers/openai-codex.js";
+import { CODEX_PROVIDER, codexProviderConfig, codexToken } from "./providers/openai-codex.js";
 import type { MagpieCatalogModel, MagpieSessionRoute } from "./types/magpie.js";
 
 const STATUS_KEY = "magpie-usage";
@@ -207,11 +207,6 @@ export default async function magpie(pi: ExtensionAPI): Promise<void> {
     routeController?.abort();
     ++routeVersion;
     paintStatus(ctx);
-  });
-
-  pi.on("before_provider_request", (event, ctx) => {
-    if (!client.servesCodex || ctx.model?.provider !== CODEX_PROVIDER) return undefined;
-    return rewriteCodexPayload(event.payload, client.codexProvider);
   });
 
   pi.on("after_provider_response", (event, ctx) => {

@@ -64,6 +64,14 @@ describe("magpie HTTP integration", () => {
     expect(mapped[1]!.thinkingLevelMap).toBeUndefined();
     expect(mapped[2]).toMatchObject({ id: "custom/chat-only", api: "openai-completions", reasoning: false });
     expect(server.state.requests[0]!.authorization).toBe("Bearer sk-magpie-test");
+
+    // Even when native_endpoints/magpie_prefers are stripped (e.g. named gateway key), codex/* stays on Responses.
+    const trimmedCodex = mapModel({ id: "codex/codex-auto-review", owned_by: "codex" }, server.baseUrl);
+    expect(trimmedCodex).toMatchObject({
+      id: "codex/codex-auto-review",
+      api: "openai-responses",
+      baseUrl: `${server.baseUrl}/v1`,
+    });
   });
 
   it("persists catalog and falls back to cached models offline or on network failure", async () => {
