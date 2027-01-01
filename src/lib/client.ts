@@ -3,7 +3,12 @@ import { join } from "node:path";
 import { isLoopbackHostname, magpieConfigDir, type MagpieConfig } from "../config.js";
 import type {
   MagpieAccount,
+  MagpieCarriedSkill,
   MagpieCatalogModel,
+  MagpieGatewayInfo,
+  MagpieLibraryBundle,
+  MagpieLibraryResponse,
+  MagpieMcpProbe,
   MagpieQuotaCard,
   MagpieQuotaWindow,
   MagpieResetCard,
@@ -506,4 +511,293 @@ export class MagpieClient {
     await response.body?.cancel();
     return { status: response.status, headers: response.headers };
   }
+
+  /** Fetch gateway info (`GET /v1`). Returns undefined if unreachable or not Magpie. */
+  async info(signal?: AbortSignal): Promise<MagpieGatewayInfo | undefined> {
+    try {
+      const data = await this.requestJson<MagpieGatewayInfo>(
+        `${this.config.baseUrl}/v1`,
+        {},
+        signal,
+        4_000,
+      );
+      return data?.name === "magpie" ? data : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
+  /**
+   * Probe Magpie's Streamable HTTP MCP hub (`/mcp/magpie/hub/pi` or `/mcp/magpie/hub`).
+   * Parses both `application/json` and `text/event-stream` replies, extracts `HubLine`
+   * summary and always-loaded direct tools, and closes any allocated session cleanly.
+   */
+  async probeMcpHub(scope: "pi" | "all", signal?: AbortSignal): Promise<MagpieMcpProbe> {
+    const url = scope === "all"
+      ? `${this.config.baseUrl}/mcp/magpie/hub`
+      : `${this.config.baseUrl}/mcp/magpie/hub/pi`;
+
+    const initResponse = await fetchMcpJsonRpc(
+      url,
+      this.config.authToken,
+      {
+        jsonrpc: "2.0",
+        id: 1,
+        method: "initialize",
+        params: {
+          protocolVersion: "2025-03-26",
+          capabilities: {},
+          clientInfo: { name: "pi-magpie", version: "0.1.0" },
+        },
+      },
+      undefined,
+      4_000,
+      signal,
+    );
+
+    const sessionId = initResponse.sessionId;
+    try {
+      const result = initResponse.result as { instructions?: unknown } | undefined;
+      const instructions = typeof result?.instructions === "string" ? result.instructions : undefined;
+      const hubOff = Boolean(instructions && /magpie's MCP hub is off/i.test(instructions));
+      const summaryLine = !hubOff && instructions
+        ? instructions.split(/\r?\n/).map(line => line.trim()).find(Boolean)?.slice(0, 250)
+        : undefined;
+
+      if (hubOff) {
+        return {
+          scope,
+          url,
+          hubOff: true,
+          instructions,
+          summaryLine: undefined,
+          toolsKnown: true,
+          toolCount: 0,
+          toolNames: [],
+          directTools: [],
+        };
+      }
+
+      let toolsKnown = false;
+      let toolCount: number | undefined;
+      let toolNames: string[] = [];
+      let directTools: string[] = [];
+      try {
+        const listResponse = await fetchMcpJsonRpc(
+          url,
+          this.config.authToken,
+          {
+            jsonrpc: "2.0",
+            id: 2,
+            method: "tools/list",
+            params: {},
+          },
+          sessionId,
+          3_500,
+          signal,
+        );
+        const tools = (listResponse.result as { tools?: unknown } | undefined)?.tools;
+        if (Array.isArray(tools)) {
+          toolsKnown = true;
+          toolCount = tools.length;
+          const direct = new Set<string>();
+          for (const raw of tools) {
+            if (!raw || typeof raw !== "object") continue;
+            const tool = raw as { name?: unknown; _meta?: Record<string, unknown> };
+            if (typeof tool.name !== "string" || !tool.name) continue;
+            toolNames.push(tool.name);
+            const meta = tool._meta;
+            if (
+              BUILTIN_DIRECT_MCP_TOOLS.has(tool.name) ||
+              meta?.["anthropic/alwaysLoad"] === true ||
+              meta?.["antigravity/alwaysLoad"] === true
+            ) {
+              direct.add(tool.name);
+            }
+          }
+          directTools = [...direct];
+        }
+      } catch {
+        toolsKnown = false;
+        toolNames = [];
+        directTools = [];
+      }
+
+      return {
+        scope,
+        url,
+        hubOff: false,
+        instructions,
+        summaryLine,
+        toolsKnown,
+        toolCount,
+        toolNames,
+        directTools,
+      };
+    } finally {
+      if (sessionId) {
+        void fetch(url, {
+          method: "DELETE",
+          redirect: "error",
+          headers: {
+            Authorization: `Bearer ${this.config.authToken}`,
+            "Mcp-Session-Id": sessionId,
+          },
+          signal: AbortSignal.timeout(2_000),
+        }).catch(() => undefined);
+      }
+    }
+  }
+
+  /** Fetch shared Magpie Library bundle (`GET /v1/magpie/library`) with ETag support. */
+  async library(etag?: string, signal?: AbortSignal): Promise<MagpieLibraryResponse> {
+    const timeout = AbortSignal.timeout(15_000);
+    const response = await fetch(`${this.config.baseUrl}/v1/magpie/library`, {
+      method: "GET",
+      redirect: "error",
+      signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+      headers: this.authHeaders(etag ? { "If-None-Match": etag } : undefined),
+    });
+    const nextEtag = response.headers.get("etag") ?? undefined;
+    if (response.status === 304) {
+      await response.body?.cancel();
+      return { notModified: true, etag: nextEtag ?? etag };
+    }
+    if (!response.ok) {
+      let message = `magpie HTTP ${response.status}`;
+      try {
+        const body = await response.json() as { error?: { message?: string } };
+        if (typeof body.error?.message === "string" && body.error.message.trim()) {
+          message += `: ${sanitizeText(body.error.message, "", 240)}`;
+        }
+      } catch { /* Never expose raw HTTP bodies. */ }
+      throw new MagpieHttpError(response.status, message);
+    }
+    const raw = await response.json() as Record<string, unknown>;
+    return {
+      notModified: false,
+      etag: nextEtag,
+      bundle: parseLibraryBundle(raw),
+    };
+  }
+}
+
+const BUILTIN_DIRECT_MCP_TOOLS = new Set([
+  "magpie-memory__memory_search",
+  "magpie-artifacts__publish_artifact",
+  "magpie-artifacts__artifact_guide",
+  "magpie-artifacts__artifact_data",
+]);
+
+interface JsonRpcReply {
+  result?: unknown;
+  sessionId?: string;
+}
+
+function parseSseJsonRpc(body: string, expectedId: number): Record<string, unknown> | undefined {
+  let last: Record<string, unknown> | undefined;
+  for (const line of body.split(/\r?\n/)) {
+    if (!line.startsWith("data:")) continue;
+    const payload = line.slice(5).trim();
+    if (!payload) continue;
+    try {
+      const msg = JSON.parse(payload) as Record<string, unknown>;
+      if (msg && typeof msg === "object") {
+        last = msg;
+        if (msg.id === expectedId) return msg;
+      }
+    } catch { /* skip malformed SSE frame */ }
+  }
+  return last;
+}
+
+async function fetchMcpJsonRpc(
+  url: string,
+  authToken: string,
+  message: { jsonrpc: "2.0"; id: number; method: string; params?: Record<string, unknown> },
+  sessionId: string | undefined,
+  timeoutMs: number,
+  signal?: AbortSignal,
+): Promise<JsonRpcReply> {
+  const timeout = AbortSignal.timeout(timeoutMs);
+  const headers: Record<string, string> = {
+    Accept: "application/json, text/event-stream",
+    "Content-Type": "application/json",
+    Authorization: `Bearer ${authToken}`,
+  };
+  if (sessionId) headers["Mcp-Session-Id"] = sessionId;
+
+  const response = await fetch(url, {
+    method: "POST",
+    redirect: "error",
+    signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+    headers,
+    body: JSON.stringify(message),
+  });
+  const nextSessionId = response.headers.get("mcp-session-id") ?? sessionId;
+  if (!response.ok) {
+    await response.body?.cancel();
+    throw new MagpieHttpError(response.status, `magpie MCP HTTP ${response.status}`);
+  }
+  const contentType = (response.headers.get("content-type") ?? "").toLowerCase();
+  const text = await response.text();
+  const payload = contentType.includes("text/event-stream")
+    ? parseSseJsonRpc(text, message.id)
+    : JSON.parse(text) as Record<string, unknown>;
+  if (!payload || typeof payload !== "object") {
+    throw new Error("Invalid MCP JSON-RPC response");
+  }
+  if (payload.error && typeof payload.error === "object") {
+    const errMsg = (payload.error as { message?: unknown }).message;
+    throw new Error(typeof errMsg === "string" ? sanitizeText(errMsg, "MCP error", 240) : "MCP JSON-RPC error");
+  }
+  return { result: payload.result, sessionId: nextSessionId };
+}
+
+function parseLibraryBundle(raw: Record<string, unknown>): MagpieLibraryBundle {
+  const rawSkills = Array.isArray(raw.skills) ? raw.skills : [];
+  const skills: MagpieCarriedSkill[] = [];
+  for (const item of rawSkills) {
+    if (!item || typeof item !== "object" || Array.isArray(item)) continue;
+    const s = item as Record<string, unknown>;
+    if (typeof s.name !== "string" || !s.name.trim()) continue;
+    const files: Record<string, string> = {};
+    if (s.files && typeof s.files === "object" && !Array.isArray(s.files)) {
+      for (const [k, v] of Object.entries(s.files as Record<string, unknown>)) {
+        if (typeof v === "string") files[k] = v;
+      }
+    }
+    skills.push({
+      name: s.name.trim(),
+      agents: Array.isArray(s.agents) ? s.agents.filter((a): a is string => typeof a === "string") : [],
+      files,
+      exec: Array.isArray(s.exec) ? s.exec.filter((e): e is string => typeof e === "string") : undefined,
+      left: Array.isArray(s.left) ? s.left.filter((e): e is string => typeof e === "string") : undefined,
+      called: typeof s.called === "string" ? s.called : undefined,
+      note: typeof s.note === "string" ? s.note : undefined,
+      router: typeof s.router === "string" ? s.router : undefined,
+    });
+  }
+
+  let instructions: MagpieLibraryBundle["instructions"];
+  if (raw.instructions && typeof raw.instructions === "object" && !Array.isArray(raw.instructions)) {
+    const inst = raw.instructions as Record<string, unknown>;
+    instructions = {
+      agents: Array.isArray(inst.agents) ? inst.agents.filter((a): a is string => typeof a === "string") : undefined,
+      sets: Array.isArray(inst.sets)
+        ? inst.sets
+            .filter((entry): entry is Record<string, unknown> => Boolean(entry && typeof entry === "object" && !Array.isArray(entry)))
+            .map(entry => ({
+              id: typeof entry.id === "string" ? entry.id : undefined,
+              agents: Array.isArray(entry.agents) ? entry.agents.filter((a): a is string => typeof a === "string") : undefined,
+            }))
+        : undefined,
+    };
+  }
+
+  return {
+    noAgents: raw.noAgents === true,
+    instructions,
+    skills,
+  };
 }

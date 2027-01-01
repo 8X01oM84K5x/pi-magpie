@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
-import { mkdir, mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { promisify } from "node:util";
 import { expect, it } from "vitest";
@@ -17,6 +17,7 @@ it("loads in Pi, lists dynamic magpie models without models.json, and retains ca
   let closed = false;
   try {
     const agentDir = join(directory, "agent");
+    const cacheDir = join(directory, "cache");
     const args = [
       "--no-extensions", "--no-skills", "--no-prompt-templates", "--no-themes", "--no-context-files",
       "-e", resolve("."), "--list-models", "magpie",
@@ -27,6 +28,7 @@ it("loads in Pi, lists dynamic magpie models without models.json, and retains ca
       env: {
         ...process.env,
         PI_CODING_AGENT_DIR: agentDir,
+        XDG_CACHE_HOME: cacheDir,
         MAGPIE_URL: server.baseUrl,
         MAGPIE_API_KEY: "smoke-token",
         PI_OFFLINE: undefined,
@@ -40,11 +42,69 @@ it("loads in Pi, lists dynamic magpie models without models.json, and retains ca
     expect(online.stdout).toContain("claude/claude-sonnet-5");
     expect(online.stdout).toContain("group/code");
     expect(online.stdout).not.toContain("openai/dall-e-test");
-    // Must never create or touch models.json.
+    // Must never create or touch models.json, mcp.json, or skills.
     expect(existsSync(join(agentDir, "models.json"))).toBe(false);
+    expect(existsSync(join(agentDir, "mcp.json"))).toBe(false);
+    expect(existsSync(join(agentDir, "skills"))).toBe(false);
     expect(server.state.requests.some(r => r.path === "/v1/models" && r.authorization === "Bearer smoke-token")).toBe(true);
     // Must never send a plain GET probe to /backend-api/codex/responses.
     expect(server.state.requests.some(r => r.path === "/backend-api/codex/responses" && r.method === "GET")).toBe(false);
+
+    // End-to-end check: MCP router & skills router load dynamically in a real Pi print run without mutating agentDir.
+    const probeExt = join(directory, "probe.ts");
+    await writeFile(probeExt, [
+      `import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";`,
+      `export default function probe(pi: ExtensionAPI) {`,
+      `  pi.on("before_agent_start", async (event) => {`,
+      `    const mcpServers = typeof pi.getMcpServers === "function" ? pi.getMcpServers().map(s => ({ name: s.name, url: s.config.url, toolExposure: s.config.toolExposure })) : [];`,
+      `    console.log("PROBE_MCP=" + JSON.stringify(mcpServers));`,
+      `    console.log("PROBE_HAS_ROUTER_SKILL=" + String(event.systemPrompt.includes("<name>magpie-skills</name>")));`,
+      `    console.log("PROBE_HAS_DIRECT_SKILL=" + String(event.systemPrompt.includes("<name>direct-note</name>")));`,
+      `    console.log("PROBE_HAS_STUB_SKILL=" + String(event.systemPrompt.includes("<name>deploy-helper</name>")));`,
+      `    console.log("PROBE_HAS_MANUAL_SKILL=" + String(event.systemPrompt.includes("<name>manual-only</name>")));`,
+      `  });`,
+      `}`,
+    ].join("\n"));
+
+    const printRun = exec(PI_BIN, [
+      "--no-skills", "--no-prompt-templates", "--no-themes", "--no-context-files", "--no-session",
+      "-e", resolve("."),
+      "-e", probeExt,
+      "--model", "magpie/claude/claude-sonnet-5",
+      "-p", "hi",
+    ], { ...options, timeout: 15_000 });
+    printRun.child.stdin?.end();
+    const printed = await printRun.catch(error => {
+      const err = error as { stdout?: string; stderr?: string; killed?: boolean; signal?: string; message?: string };
+      throw new Error(
+        `pi -p failed (killed=${err.killed}, signal=${err.signal}): ${err.message}\n` +
+        `STDOUT: ${err.stdout ?? ""}\n` +
+        `STDERR: ${err.stderr ?? ""}\n` +
+        `REQUESTS: ${server.state.requests.map(r => `${r.method} ${r.path}`).join(", ")}\n` +
+        `MCP_CALLS: ${server.state.mcpCalls.map(c => `${c.scope}:${c.method}`).join(", ")}`,
+      );
+    });
+    const combined = `${printed.stdout}\n${printed.stderr}`;
+    expect(combined).not.toContain("no loaded extension connects MCP servers");
+    expect(combined).toContain(`"name":"magpie"`);
+    expect(combined).toContain(`${server.baseUrl}/mcp/magpie/hub/pi`);
+    expect(combined).toContain(`"magpie-memory__memory_search":"direct"`);
+    expect(combined).toContain("PROBE_HAS_ROUTER_SKILL=true");
+    expect(combined).toContain("PROBE_HAS_DIRECT_SKILL=true");
+    expect(combined).toContain("PROBE_HAS_STUB_SKILL=false");
+    expect(combined).toContain("PROBE_HAS_MANUAL_SKILL=false");
+    expect(combined).toContain("main turn ok");
+    // Verify Pi's built-in MCP client connected to our dynamically registered Magpie hub.
+    expect(server.state.mcpCalls.filter(c => c.scope === "pi" && c.method === "initialize").length).toBeGreaterThanOrEqual(3);
+    expect(existsSync(join(agentDir, "models.json"))).toBe(false);
+    expect(existsSync(join(agentDir, "mcp.json"))).toBe(false);
+    expect(existsSync(join(agentDir, "skills"))).toBe(false);
+    expect(existsSync(join(agentDir, "settings.json"))).toBe(false);
+    if (existsSync(join(agentDir, "auth.json"))) {
+      const authRaw = await readFile(join(agentDir, "auth.json"), "utf8");
+      expect(authRaw).not.toContain("magpie");
+      expect(authRaw).not.toContain("smoke-token");
+    }
 
     await server.close();
     closed = true;

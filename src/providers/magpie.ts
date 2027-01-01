@@ -1,4 +1,4 @@
-import type { Api, Model } from "@earendil-works/pi-ai";
+import type { Api, Model, ThinkingLevelMap } from "@earendil-works/pi-ai";
 import type { ProviderConfig, ProviderModelConfig } from "@earendil-works/pi-coding-agent";
 import { isCodexProvider, type MagpieClient } from "../lib/client.js";
 import type { MagpieCatalogModel } from "../types/magpie.js";
@@ -17,7 +17,7 @@ function modelEfforts(model: MagpieCatalogModel): string[] {
   return [];
 }
 
-function thinkingLevelMap(efforts: string[]): ProviderModelConfig["thinkingLevelMap"] {
+function thinkingLevelMap(efforts: string[]): ThinkingLevelMap | undefined {
   if (!efforts.length) return undefined;
   // null (not omission) tells Pi that a level is unsupported.
   return Object.fromEntries(LEVELS.map(level => [

@@ -38,6 +38,11 @@ it("detects Codex availability via /v1/magpie/accounts (with /v1/models fallback
       usageStatus: true,
       quotaWarnings: true,
       openaiCodex: true,
+      mcpRouter: true,
+      mcpScope: "auto",
+      skillsRouter: true,
+      skillsMode: "router",
+      skillsScope: "auto",
     });
     expect(await client.canServeCodex()).toBe(true);
     expect(client.codexProvider).toBe("codex");

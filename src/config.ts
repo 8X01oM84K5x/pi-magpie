@@ -3,6 +3,9 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
 
+export type MagpieTargetScope = "auto" | "pi" | "all";
+export type MagpieSkillsMode = "router" | "direct";
+
 export interface MagpieConfig {
   baseUrl: string;
   apiKey?: string;
@@ -11,7 +14,21 @@ export interface MagpieConfig {
   quotaWarnings: boolean;
   /** Serve Pi's built-in openai-codex provider through Magpie. */
   openaiCodex: boolean;
+  /** Dynamically register Magpie's MCP router via pi.registerMcpServer("magpie", ...). */
+  mcpRouter: boolean;
+  /** Which Magpie MCP hub endpoint to use: "auto" (prefers /pi, falls back to all when /pi is empty), "pi", or "all". */
+  mcpScope: MagpieTargetScope;
+  /** Dynamically expose Magpie Library skills via resources_discover without touching user skill folders. */
+  skillsRouter: boolean;
+  /** "router" (single compact magpie-skills entry + /skill:* stubs) or "direct" (every skill top-level). */
+  skillsMode: MagpieSkillsMode;
+  /** Which Magpie Library skills to include: "auto", "pi", or "all". */
+  skillsScope: MagpieTargetScope;
 }
+
+export type MagpieRuntimeOverrides = Partial<
+  Pick<MagpieConfig, "mcpRouter" | "mcpScope" | "skillsRouter" | "skillsMode" | "skillsScope" | "openaiCodex">
+>;
 
 interface MagpieFileConfig {
   baseUrl?: unknown;
@@ -19,6 +36,42 @@ interface MagpieFileConfig {
   usageStatus?: unknown;
   quotaWarnings?: unknown;
   openaiCodex?: unknown;
+  mcpRouter?: unknown;
+  mcpScope?: unknown;
+  skillsRouter?: unknown;
+  skillsMode?: unknown;
+  skillsScope?: unknown;
+}
+
+const RUNTIME_OVERRIDES_KEY = Symbol.for("pi-magpie.runtime-overrides");
+
+function overridesStore(): MagpieRuntimeOverrides {
+  const g = globalThis as Record<symbol, MagpieRuntimeOverrides | undefined>;
+  if (!g[RUNTIME_OVERRIDES_KEY]) g[RUNTIME_OVERRIDES_KEY] = {};
+  return g[RUNTIME_OVERRIDES_KEY]!;
+}
+
+export function getRuntimeOverrides(): MagpieRuntimeOverrides {
+  return { ...overridesStore() };
+}
+
+export function setRuntimeOverrides(patch: MagpieRuntimeOverrides): void {
+  const store = overridesStore();
+  for (const [key, value] of Object.entries(patch)) {
+    if (value === undefined) delete store[key as keyof MagpieRuntimeOverrides];
+    else (store as Record<string, unknown>)[key] = value;
+  }
+}
+
+export function clearRuntimeOverrides(): void {
+  const store = overridesStore();
+  for (const key of Object.keys(store)) {
+    delete store[key as keyof MagpieRuntimeOverrides];
+  }
+}
+
+export function applyRuntimeOverrides(config: MagpieConfig): MagpieConfig {
+  return { ...config, ...overridesStore() };
 }
 
 const DEFAULT_PORT = 3425;
@@ -71,9 +124,24 @@ async function readLocalKey(magpieDir: string): Promise<string | undefined> {
 function parseBoolEnv(value: string | undefined): boolean | undefined {
   if (value === undefined) return undefined;
   const normalized = value.trim().toLowerCase();
-  if (normalized === "1" || normalized === "true") return true;
-  if (normalized === "0" || normalized === "false") return false;
+  if (!normalized) return undefined;
+  if (normalized === "1" || normalized === "true" || normalized === "on") return true;
+  if (normalized === "0" || normalized === "false" || normalized === "off") return false;
   return false;
+}
+
+function parseTargetScope(value: unknown): MagpieTargetScope | undefined {
+  if (typeof value !== "string") return undefined;
+  const normalized = value.trim().toLowerCase();
+  if (normalized === "auto" || normalized === "pi" || normalized === "all") return normalized;
+  return undefined;
+}
+
+function parseSkillsMode(value: unknown): MagpieSkillsMode | undefined {
+  if (typeof value !== "string") return undefined;
+  const normalized = value.trim().toLowerCase();
+  if (normalized === "router" || normalized === "direct") return normalized;
+  return undefined;
 }
 
 function normalizeBaseUrl(raw: string): { baseUrl: string; hostname: string } {
@@ -132,6 +200,15 @@ export async function loadConfig(
   const envCodex = parseBoolEnv(env.MAGPIE_OPENAI_CODEX);
   const openaiCodex = envCodex !== undefined ? envCodex : input.openaiCodex !== false;
 
+  const envMcp = parseBoolEnv(env.MAGPIE_MCP);
+  const mcpRouter = envMcp !== undefined ? envMcp : input.mcpRouter !== false;
+  const mcpScope = parseTargetScope(env.MAGPIE_MCP_SCOPE) ?? parseTargetScope(input.mcpScope) ?? "auto";
+
+  const envSkills = parseBoolEnv(env.MAGPIE_SKILLS);
+  const skillsRouter = envSkills !== undefined ? envSkills : input.skillsRouter !== false;
+  const skillsMode = parseSkillsMode(env.MAGPIE_SKILLS_MODE) ?? parseSkillsMode(input.skillsMode) ?? "router";
+  const skillsScope = parseTargetScope(env.MAGPIE_SKILLS_SCOPE) ?? parseTargetScope(input.skillsScope) ?? "auto";
+
   return {
     baseUrl,
     apiKey,
@@ -139,5 +216,10 @@ export async function loadConfig(
     usageStatus: input.usageStatus !== false,
     quotaWarnings: input.quotaWarnings !== false,
     openaiCodex,
+    mcpRouter,
+    mcpScope,
+    skillsRouter,
+    skillsMode,
+    skillsScope,
   };
 }

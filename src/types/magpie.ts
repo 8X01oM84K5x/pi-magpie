@@ -177,3 +177,48 @@ export interface MagpieResetOutcome {
   windows: number;
   message?: string;
 }
+
+export interface MagpieGatewayInfo {
+  name?: string;
+  version?: string;
+  models?: number;
+  mcp_hub?: boolean;
+  draining?: boolean;
+}
+
+export interface MagpieMcpProbe {
+  scope: "pi" | "all";
+  url: string;
+  hubOff: boolean;
+  instructions?: string;
+  summaryLine?: string;
+  toolsKnown: boolean;
+  toolCount?: number;
+  toolNames: string[];
+  directTools: string[];
+}
+
+export interface MagpieCarriedSkill {
+  name: string;
+  agents: string[];
+  /** Relative slash path -> base64-encoded file bytes */
+  files: Record<string, string>;
+  exec?: string[];
+  left?: string[];
+  called?: string;
+  note?: string;
+  router?: string;
+}
+
+export interface MagpieLibraryBundle {
+  noAgents?: boolean;
+  instructions?: {
+    agents?: string[];
+    sets?: Array<{ id?: string; agents?: string[] }>;
+  };
+  skills: MagpieCarriedSkill[];
+}
+
+export type MagpieLibraryResponse =
+  | { notModified: true; etag?: string }
+  | { notModified: false; etag?: string; bundle: MagpieLibraryBundle };

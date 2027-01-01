@@ -1,5 +1,5 @@
 import type { RefreshModelsContext } from "@earendil-works/pi-ai";
-import type { ExtensionAPI, ExtensionContext, ToolDefinition } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ExtensionToolContext, ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { buildArgumentCompletions } from "../src/extensions/command-magpie/command.js";
 import { registerUsageTool } from "../src/extensions/usage-tool/index.js";
@@ -23,6 +23,11 @@ describe("magpie HTTP integration", () => {
       usageStatus: true,
       quotaWarnings: true,
       openaiCodex: true,
+      mcpRouter: true,
+      mcpScope: "auto",
+      skillsRouter: true,
+      skillsMode: "router",
+      skillsScope: "auto",
     });
   });
 
@@ -61,7 +66,7 @@ describe("magpie HTTP integration", () => {
       contextWindow: 128_000,
       maxTokens: 8_192,
     });
-    expect(mapped[1]!.thinkingLevelMap).toBeUndefined();
+    expect("thinkingLevelMap" in mapped[1]! ? mapped[1]!.thinkingLevelMap : undefined).toBeUndefined();
     expect(mapped[2]).toMatchObject({ id: "custom/chat-only", api: "openai-completions", reasoning: false });
     expect(server.state.requests[0]!.authorization).toBe("Bearer sk-magpie-test");
 
@@ -187,7 +192,7 @@ describe("magpie HTTP integration", () => {
     let tool!: ToolDefinition;
     const pi = { registerTool: (def: ToolDefinition) => { tool = def; } } as unknown as ExtensionAPI;
     registerUsageTool(pi, store, () => undefined);
-    const ctx = { model: { provider: "magpie", id: "codex/gpt-test" } } as unknown as ExtensionContext;
+    const ctx = { model: { provider: "magpie", id: "codex/gpt-test" } } as unknown as ExtensionToolContext;
     const result = await tool.execute("call-1", { provider: "codex" }, undefined, undefined, ctx);
     const text = result.content[0]!.type === "text" ? result.content[0]!.text : "";
     expect(text).toContain("a***@example.com");
@@ -202,7 +207,7 @@ describe("magpie HTTP integration", () => {
     await store.get(undefined, true);
     const deps = { store };
 
-    expect(buildArgumentCompletions("", deps)?.map(i => i.label)).toEqual(["quota", "model", "refresh", "groups", "codex"]);
+    expect(buildArgumentCompletions("", deps)?.map(i => i.label)).toEqual(["quota", "model", "refresh", "groups", "codex", "mcp", "skills"]);
     expect(buildArgumentCompletions("q", deps)?.map(i => i.label)).toEqual(["quota"]);
     expect(buildArgumentCompletions("quota ", deps)?.some(i => i.label === "refresh")).toBe(true);
     expect(buildArgumentCompletions("quota ", deps)?.some(i => i.label === "openai-codex")).toBe(true);

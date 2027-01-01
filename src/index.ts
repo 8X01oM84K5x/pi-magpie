@@ -1,12 +1,14 @@
 import { randomUUID } from "node:crypto";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { loadConfig } from "./config.js";
+import { applyRuntimeOverrides, loadConfig, setRuntimeOverrides } from "./config.js";
 import { registerMagpieCommand } from "./extensions/command-magpie/command.js";
 import { QuotaWarnings } from "./extensions/quota-warnings/index.js";
 import { formatStatus } from "./extensions/usage-status/format-status.js";
 import { registerUsageTool } from "./extensions/usage-tool/index.js";
 import { MagpieClient } from "./lib/client.js";
 import { formatGroupOff, getGroupOff, isGroup, recordGroupResponse, type Groups } from "./lib/groups.js";
+import { McpRouterController } from "./lib/mcp-router.js";
+import { SkillRouterController } from "./lib/skill-router.js";
 import { resolveActiveCards, UsageStore } from "./lib/usage.js";
 import { providerConfig } from "./providers/magpie.js";
 import { CODEX_PROVIDER, codexProviderConfig, codexToken } from "./providers/openai-codex.js";
@@ -21,11 +23,13 @@ export function sessionKey(sessionId: string): string {
 }
 
 export default async function magpie(pi: ExtensionAPI): Promise<void> {
-  const config = await loadConfig();
+  const config = applyRuntimeOverrides(await loadConfig());
   const client = new MagpieClient(config);
   const store = new UsageStore(client);
   const warnings = new QuotaWarnings();
   const groups: Groups = new Map();
+  const mcpRouter = new McpRouterController(pi, client, config);
+  const skillRouter = new SkillRouterController(client, config);
 
   let initialCatalog: MagpieCatalogModel[] | undefined;
   if (process.env.PI_OFFLINE === undefined) {
@@ -43,6 +47,15 @@ export default async function magpie(pi: ExtensionAPI): Promise<void> {
     client.servesCodex = true;
     pi.registerProvider(CODEX_PROVIDER, codexProviderConfig(client, token));
   }
+
+  if (process.env.PI_OFFLINE === undefined && config.mcpRouter) {
+    await mcpRouter.sync();
+  }
+
+  pi.on("resources_discover", async event => {
+    const dir = await skillRouter.discover(event.cwd);
+    return dir ? { skillPaths: [dir] } : {};
+  });
 
   let timer: ReturnType<typeof setInterval> | undefined;
   let routeTimer: ReturnType<typeof setTimeout> | undefined;
@@ -163,6 +176,7 @@ export default async function magpie(pi: ExtensionAPI): Promise<void> {
   }
 
   async function setCodexEnabled(enabled: boolean): Promise<string> {
+    setRuntimeOverrides({ openaiCodex: enabled });
     if (!enabled) {
       client.servesCodex = false;
       pi.unregisterProvider(CODEX_PROVIDER);
@@ -183,6 +197,8 @@ export default async function magpie(pi: ExtensionAPI): Promise<void> {
   registerMagpieCommand(pi, {
     store,
     groups,
+    mcpRouter,
+    skillRouter,
     getRoute: () => route,
     setCodexEnabled: async (enabled, _ctx) => setCodexEnabled(enabled),
     onStateChanged: ctx => {

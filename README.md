@@ -4,6 +4,8 @@ A first-class [**yetone/magpie**](https://github.com/yetone/magpie) extension fo
 
 - **Zero-`models.json` dynamic catalog** (inspired by `pi-tribios`): registers `magpie` via `pi.registerProvider("magpie", ...)` with live discovery (`GET /v1/models`) and offline catalog persistence. Adding or removing models/providers/routing groups in Magpie updates Pi dynamically without ever editing `models.json`.
 - **Native `openai-codex` takeover** (inspired by `pi-tribios`, adapted to Magpie's `/backend-api/codex` internals): transparently routes Pi's built-in `openai-codex` provider through Magpie's Codex account pool (SSE and WebSocket) while keeping Pi's Codex models and stored `auth.json` untouched. Falls back automatically when Magpie is unreachable or has no enabled Codex account.
+- **Zero-`mcp.json` MCP routing**: dynamically registers Magpie's Streamable HTTP MCP Hub (`/mcp/magpie/hub/pi`, auto-falling back to `/mcp/magpie/hub` when `/pi` has no servers in isolated/remote environments) via `pi.registerMcpServer("magpie", ...)` with `HubLine` first-turn summary and `toolExposure: { ...: "direct" }` for always-loaded tools. Defers silently when `<agentDir>/mcp.json` or `.pi/mcp.json` already defines `"magpie"`.
+- **Zero-mutation Skills routing**: fetches skills from `GET /v1/magpie/library` with `ETag` / `304` caching, materializes Magpie's compact Skill Router layout (`magpie-skills/SKILL.md` <= 1024 chars + hidden `.skills/<name>/...` + `/skill:<name>` `disable-model-invocation: true` stubs + direct/manual skills) inside `$XDG_CACHE_HOME/pi-magpie/skill-router/...` (falling back to `os.tmpdir()`), and exposes it through `resources_discover` without ever touching `<agentDir>/skills`, `~/.agents/skills`, or project directories.
 - **Rich quota, credit, balance & reset tracking** (fusing `pi-tribios` + `@henryqw/pi-magpie`): shows `5h`, `weekly`, daily, credit package counts, prepaid balances, Claude extra-usage caps, Codex reset credits, active serving account, routing group fallbacks, and exhausted group states.
 - **Single unified `/magpie` command with Tab autocomplete**: no cluttered `/magpie-model`, `/magpie-quota`, or `/magpie-groups` commands.
 
@@ -27,9 +29,11 @@ All interactive features live under one `/magpie` command with multi-level Tab c
 | `/magpie quota refresh [filter]` | Explicitly refresh quota readings from Magpie and recheck exhausted routing groups. |
 | `/magpie quota reset [filter]` | Refresh a Codex account, confirm its soonest-expiring reset credit, and redeem it safely. |
 | `/magpie model [query]` | Live-refresh the Magpie catalog and switch by exact ID or fuzzy-filtered TUI picker (off groups badged & penalized). |
-| `/magpie refresh` | Refresh both the live model catalog (showing `+added / -removed`) and quota snapshots. |
+| `/magpie refresh` | Refresh live model catalog (`+added / -removed`), quota snapshots, MCP router, and skills router. |
 | `/magpie groups [recheck]` | Show routing group `on`/`off` states, or send minimal streamed probes to recheck groups. |
 | `/magpie codex [status\|on\|off]` | Inspect or dynamically toggle `openai-codex` takeover without `/reload`. |
+| `/magpie mcp [status\|on\|off\|reconnect\|pi\|all]` | Inspect, toggle, reconnect, or switch scope (`/mcp/magpie/hub/pi` vs `/mcp/magpie/hub`) for Magpie's MCP router. |
+| `/magpie skills [status\|on\|off\|refresh\|router\|direct\|pi\|all]` | Inspect, toggle, refresh, switch mode (`router` vs `direct`), or switch scope (`pi` vs `all`) for Magpie's skills router. |
 
 ## Configuration
 
@@ -40,7 +44,12 @@ No config files are ever auto-created or modified.
 ```sh
 export MAGPIE_URL=http://127.0.0.1:3425      # or MAGPIE_GW_URL / MAGPIE_ADDR
 export MAGPIE_API_KEY=sk-magpie-...          # optional for loopback; required for LAN or Codex resets
-export MAGPIE_OPENAI_CODEX=1                 # 1/true (default) or 0/false
+export MAGPIE_OPENAI_CODEX=1                 # 1/true/on (default) or 0/false/off
+export MAGPIE_MCP=1                          # 1/true/on (default) or 0/false/off
+export MAGPIE_MCP_SCOPE=auto                 # auto (default), pi, or all
+export MAGPIE_SKILLS=1                       # 1/true/on (default) or 0/false/off
+export MAGPIE_SKILLS_MODE=router             # router (default) or direct
+export MAGPIE_SKILLS_SCOPE=auto              # auto (default), pi, or all
 ```
 
 Or `.pi/magpie.json`:
@@ -50,7 +59,12 @@ Or `.pi/magpie.json`:
   "baseUrl": "http://127.0.0.1:3425",
   "usageStatus": true,
   "quotaWarnings": true,
-  "openaiCodex": true
+  "openaiCodex": true,
+  "mcpRouter": true,
+  "mcpScope": "auto",
+  "skillsRouter": true,
+  "skillsMode": "router",
+  "skillsScope": "auto"
 }
 ```
 

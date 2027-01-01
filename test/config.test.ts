@@ -2,7 +2,13 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { loadConfig, normalizeMagpieAddr } from "../src/config.js";
+import {
+  applyRuntimeOverrides,
+  clearRuntimeOverrides,
+  loadConfig,
+  normalizeMagpieAddr,
+  setRuntimeOverrides,
+} from "../src/config.js";
 
 const tempDirs: string[] = [];
 
@@ -13,11 +19,12 @@ async function makeTempDir(): Promise<string> {
 }
 
 afterEach(async () => {
+  clearRuntimeOverrides();
   await Promise.all(tempDirs.splice(0).map(dir => rm(dir, { recursive: true, force: true })));
 });
 
 describe("magpie config", () => {
-  it("uses defaults (port 3425, openaiCodex on) and does not seed files", async () => {
+  it("uses defaults (port 3425, openaiCodex/mcpRouter/skillsRouter on) and does not seed files", async () => {
     const root = await makeTempDir();
     const cfg = await loadConfig(join(root, "proj"), join(root, "agent"), {}, root);
     expect(cfg).toEqual({
@@ -27,6 +34,11 @@ describe("magpie config", () => {
       usageStatus: true,
       quotaWarnings: true,
       openaiCodex: true,
+      mcpRouter: true,
+      mcpScope: "auto",
+      skillsRouter: true,
+      skillsMode: "router",
+      skillsScope: "auto",
     });
   });
 
@@ -52,7 +64,16 @@ describe("magpie config", () => {
     await mkdir(join(projectDir, ".pi"), { recursive: true });
     await writeFile(
       join(agentDir, "extensions", "magpie.json"),
-      JSON.stringify({ baseUrl: "http://10.0.0.1:3425", usageStatus: false, openaiCodex: false }),
+      JSON.stringify({
+        baseUrl: "http://10.0.0.1:3425",
+        usageStatus: false,
+        openaiCodex: false,
+        mcpRouter: false,
+        mcpScope: "pi",
+        skillsRouter: false,
+        skillsMode: "direct",
+        skillsScope: "pi",
+      }),
     );
     await writeFile(
       join(projectDir, ".pi", "magpie.json"),
@@ -63,6 +84,11 @@ describe("magpie config", () => {
       MAGPIE_GW_URL: "https://magpie.example.com/v1///",
       MAGPIE_KEY: "sk-magpie-secret",
       MAGPIE_OPENAI_CODEX: "true",
+      MAGPIE_MCP: "on",
+      MAGPIE_MCP_SCOPE: "all",
+      MAGPIE_SKILLS: "on",
+      MAGPIE_SKILLS_MODE: "router",
+      MAGPIE_SKILLS_SCOPE: "all",
     }, root);
     expect(cfg).toEqual({
       baseUrl: "https://magpie.example.com",
@@ -71,7 +97,20 @@ describe("magpie config", () => {
       usageStatus: false,
       quotaWarnings: false,
       openaiCodex: true,
+      mcpRouter: true,
+      mcpScope: "all",
+      skillsRouter: true,
+      skillsMode: "router",
+      skillsScope: "all",
     });
+
+    setRuntimeOverrides({ mcpRouter: false, skillsMode: "direct", openaiCodex: false });
+    const overridden = applyRuntimeOverrides(cfg);
+    expect(overridden.mcpRouter).toBe(false);
+    expect(overridden.skillsMode).toBe("direct");
+    expect(overridden.openaiCodex).toBe(false);
+    clearRuntimeOverrides();
+    expect(applyRuntimeOverrides(cfg).mcpRouter).toBe(true);
   });
 
   it("normalizes MAGPIE_ADDR forms", () => {

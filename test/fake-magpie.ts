@@ -1,6 +1,7 @@
+import { createHash } from "node:crypto";
 import { createServer, type IncomingMessage } from "node:http";
 import { gunzipSync, zstdDecompressSync } from "node:zlib";
-import type { MagpieAccount, MagpieCatalogModel, MagpieQuotaCard } from "../src/types/magpie.js";
+import type { MagpieAccount, MagpieCarriedSkill, MagpieCatalogModel, MagpieLibraryBundle, MagpieQuotaCard } from "../src/types/magpie.js";
 
 export function sampleAccounts(): MagpieAccount[] {
   return [
@@ -148,6 +149,67 @@ async function readBody(request: IncomingMessage): Promise<string> {
   return raw.toString("utf8");
 }
 
+export interface FakeMcpTool {
+  name: string;
+  description: string;
+  inputSchema?: Record<string, unknown>;
+  _meta?: Record<string, unknown>;
+}
+
+export function sampleMcpTools(): FakeMcpTool[] {
+  return [
+    {
+      name: "magpie-memory__memory_search",
+      description: "Search Magpie Memory",
+      inputSchema: { type: "object", properties: { query: { type: "string" } } },
+      _meta: { "anthropic/alwaysLoad": true, "antigravity/alwaysLoad": true },
+    },
+    {
+      name: "deepwiki__ask_question",
+      description: "Ask DeepWiki about a repository",
+      inputSchema: { type: "object", properties: { question: { type: "string" } } },
+    },
+  ];
+}
+
+export function sampleLibrarySkills(): MagpieCarriedSkill[] {
+  const b64 = (text: string) => Buffer.from(text, "utf8").toString("base64");
+  return [
+    {
+      name: "deploy-helper",
+      agents: ["pi", "claude"],
+      files: {
+        "SKILL.md": b64("---\nname: deploy-helper\ndescription: Deploy services safely to staging and prod.\n---\n\n# Deploy Helper\nRun `scripts/deploy.sh`.\n"),
+        "scripts/deploy.sh": b64("#!/usr/bin/env bash\necho deployed\n"),
+      },
+      exec: ["scripts/deploy.sh"],
+    },
+    {
+      name: "direct-note",
+      agents: ["pi"],
+      router: "direct",
+      files: {
+        "SKILL.md": b64("---\nname: direct-note\ndescription: Always loaded note skill.\n---\n\n# Direct Note\n"),
+      },
+    },
+    {
+      name: "manual-only",
+      agents: ["pi"],
+      files: {
+        "SKILL.md": b64("---\nname: manual-only\ndescription: Only invoked manually by user.\ndisable-model-invocation: true\n---\n\n# Manual Only\n"),
+      },
+    },
+  ];
+}
+
+export function sampleLibraryBundle(): MagpieLibraryBundle {
+  return {
+    noAgents: false,
+    instructions: { agents: ["pi"], sets: [] },
+    skills: sampleLibrarySkills(),
+  };
+}
+
 export async function fakeMagpie() {
   const state = {
     models: sampleModels(),
@@ -163,6 +225,12 @@ export async function fakeMagpie() {
       subagent: string | undefined;
       body: string;
     }>,
+    mcpCalls: [] as Array<{
+      scope: "pi" | "all";
+      method: string;
+      name?: string;
+      arguments?: unknown;
+    }>,
     error: undefined as { status: number; message: string } | undefined,
     accountsStatus: 200,
     singleCodexAccount: true,
@@ -170,6 +238,13 @@ export async function fakeMagpie() {
     groupProbeStatus: 200,
     refreshUnsupported: false,
     requireApiKeyForReset: false,
+    mcpHubEnabled: true,
+    mcpHubLine: "Tools of magpie-memory (Search it first), deepwiki (Ask about repositories).",
+    mcpToolsPi: sampleMcpTools(),
+    mcpToolsAll: sampleMcpTools(),
+    mcpResponseFormat: "json" as "json" | "sse",
+    libraryBundle: sampleLibraryBundle(),
+    libraryStatus: 200,
   };
 
   const server = createServer(async (request, response) => {
@@ -193,6 +268,100 @@ export async function fakeMagpie() {
     if (state.error) {
       response.writeHead(state.error.status);
       response.end(JSON.stringify({ error: { message: state.error.message } }));
+      return;
+    }
+
+    if ((path === "/" || path === "/v1" || path === "/v1/") && method === "GET") {
+      const hasServers = state.mcpHubEnabled && (state.mcpToolsPi.length > 0 || state.mcpToolsAll.length > 0);
+      response.end(JSON.stringify({
+        name: "magpie",
+        version: "0.1.9999",
+        models: state.models.length,
+        ...(hasServers ? { mcp_hub: true } : {}),
+      }));
+      return;
+    }
+
+    if (path === "/mcp/magpie/hub" || path === "/mcp/magpie/hub/pi") {
+      const scope: "pi" | "all" = path.endsWith("/pi") ? "pi" : "all";
+      if (method === "DELETE") {
+        response.writeHead(204);
+        response.end();
+        return;
+      }
+      if (method !== "POST") {
+        response.writeHead(405);
+        response.end(JSON.stringify({ error: { message: "Method not allowed" } }));
+        return;
+      }
+      const msg = JSON.parse(body || "{}") as {
+        id?: number;
+        method?: string;
+        params?: { name?: string; arguments?: unknown };
+      };
+      const tools = scope === "pi" ? state.mcpToolsPi : state.mcpToolsAll;
+      state.mcpCalls.push({ scope, method: msg.method ?? "", name: msg.params?.name, arguments: msg.params?.arguments });
+
+      const sendRpc = (result: unknown, sessionId?: string) => {
+        if (sessionId) response.setHeader("Mcp-Session-Id", sessionId);
+        const payload = { jsonrpc: "2.0", id: msg.id ?? 1, result };
+        if (state.mcpResponseFormat === "sse") {
+          response.setHeader("Content-Type", "text/event-stream");
+          response.end(`event: message\ndata: ${JSON.stringify(payload)}\n\n`);
+          return;
+        }
+        response.end(JSON.stringify(payload));
+      };
+
+      if (msg.method === "initialize") {
+        const instructions = !state.mcpHubEnabled
+          ? "magpie's MCP hub is off, so it runs no server's tools: turn it on in magpie's Library → MCP"
+          : tools.length > 0
+            ? `${state.mcpHubLine}\n- magpie-memory: Search it first.`
+            : "The tools of the MCP servers in magpie's Library that are switched on for this agent.";
+        sendRpc({
+          protocolVersion: "2025-03-26",
+          capabilities: { tools: { listChanged: true } },
+          serverInfo: { name: "magpie", title: "Magpie MCP hub", version: "0.1.9999" },
+          instructions,
+        }, `magpie-test-${scope}`);
+        return;
+      }
+      if (msg.method === "notifications/initialized") {
+        response.writeHead(202);
+        response.end();
+        return;
+      }
+      if (msg.method === "tools/list") {
+        sendRpc({ tools: state.mcpHubEnabled ? tools : [] });
+        return;
+      }
+      if (msg.method === "tools/call") {
+        sendRpc({
+          content: [{ type: "text", text: `called ${msg.params?.name ?? ""}` }],
+        });
+        return;
+      }
+      sendRpc({});
+      return;
+    }
+
+    if (path === "/v1/magpie/library" && method === "GET") {
+      if (state.libraryStatus !== 200) {
+        response.writeHead(state.libraryStatus);
+        response.end(JSON.stringify({ error: { message: "library unavailable" } }));
+        return;
+      }
+      const serialized = JSON.stringify(state.libraryBundle);
+      const etag = `"${createHash("sha256").update(serialized).digest("hex").slice(0, 32)}"`;
+      response.setHeader("ETag", etag);
+      response.setHeader("Cache-Control", "no-store");
+      if (request.headers["if-none-match"] === etag) {
+        response.writeHead(304);
+        response.end();
+        return;
+      }
+      response.end(serialized);
       return;
     }
 

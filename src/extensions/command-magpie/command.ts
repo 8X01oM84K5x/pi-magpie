@@ -2,6 +2,8 @@ import type { ExtensionAPI, ExtensionCommandContext } from "@earendil-works/pi-c
 import { fuzzyMatch, type AutocompleteItem } from "@earendil-works/pi-tui";
 import { isCodexProvider } from "../../lib/client.js";
 import { formatGroupOff, getGroupOff, isGroup, recordGroupResponse, type Groups } from "../../lib/groups.js";
+import type { McpRouterController } from "../../lib/mcp-router.js";
+import type { SkillRouterController } from "../../lib/skill-router.js";
 import { matchesCard, type UsageStore } from "../../lib/usage.js";
 import { runCodexReset } from "../../providers/codex-resets.js";
 import type { MagpieQuotaCard, MagpieSessionRoute } from "../../types/magpie.js";
@@ -13,14 +15,18 @@ import { QuotasComponent, type DashboardAction } from "./components/quotas-displ
 const SUBCOMMANDS: Array<{ name: string; description: string }> = [
   { name: "quota", description: "Show quotas, credits, balances, and resets (alias: usage)" },
   { name: "model", description: "Live-refresh and pick a Magpie model" },
-  { name: "refresh", description: "Refresh Magpie model catalog and quota snapshot" },
+  { name: "refresh", description: "Refresh Magpie models, quotas, MCP router, and skills" },
   { name: "groups", description: "Show routing group status or recheck groups" },
   { name: "codex", description: "Inspect or toggle openai-codex takeover (status|on|off)" },
+  { name: "mcp", description: "Inspect or manage Magpie MCP router (status|on|off|reconnect|pi|all)" },
+  { name: "skills", description: "Inspect or manage Magpie skills router (status|on|off|refresh|router|direct|pi|all)" },
 ];
 
 export interface MagpieCommandDeps {
   store: UsageStore;
   groups: Groups;
+  mcpRouter?: McpRouterController;
+  skillRouter?: SkillRouterController;
   getRoute: () => MagpieSessionRoute | undefined;
   setCodexEnabled: (enabled: boolean, ctx: ExtensionCommandContext) => Promise<string>;
   onStateChanged: (ctx: ExtensionCommandContext) => void;
@@ -137,6 +143,40 @@ export function buildArgumentCompletions(
     return null;
   }
 
+  if (sub === "mcp") {
+    if (tokens.length === 1 || (tokens.length === 2 && !hasTrailingSpace)) {
+      const part = (second ?? "").toLowerCase();
+      const items = [
+        { value: `${rawSub} status`, label: "status", description: "Show Magpie MCP router status" },
+        { value: `${rawSub} on`, label: "on", description: "Enable Magpie MCP router for this session" },
+        { value: `${rawSub} off`, label: "off", description: "Disable Magpie MCP router for this session" },
+        { value: `${rawSub} reconnect`, label: "reconnect", description: "Re-probe and reconnect Magpie MCP hub" },
+        { value: `${rawSub} pi`, label: "pi", description: "Use /mcp/magpie/hub/pi endpoint" },
+        { value: `${rawSub} all`, label: "all", description: "Use /mcp/magpie/hub (all servers)" },
+      ].filter(item => item.label.startsWith(part));
+      return items.length ? items : null;
+    }
+    return null;
+  }
+
+  if (sub === "skills") {
+    if (tokens.length === 1 || (tokens.length === 2 && !hasTrailingSpace)) {
+      const part = (second ?? "").toLowerCase();
+      const items = [
+        { value: `${rawSub} status`, label: "status", description: "Show Magpie skills router status" },
+        { value: `${rawSub} on`, label: "on", description: "Enable Magpie skills router for this session" },
+        { value: `${rawSub} off`, label: "off", description: "Disable Magpie skills router for this session" },
+        { value: `${rawSub} refresh`, label: "refresh", description: "Force refresh skills from Magpie" },
+        { value: `${rawSub} router`, label: "router", description: "Compact magpie-skills index + /skill:* stubs" },
+        { value: `${rawSub} direct`, label: "direct", description: "Expose every skill directly" },
+        { value: `${rawSub} pi`, label: "pi", description: "Only include skills assigned to Pi" },
+        { value: `${rawSub} all`, label: "all", description: "Include all skills in Magpie Library" },
+      ].filter(item => item.label.startsWith(part));
+      return items.length ? items : null;
+    }
+    return null;
+  }
+
   return null;
 }
 
@@ -242,7 +282,7 @@ async function handleQuota(args: string[], deps: MagpieCommandDeps, ctx: Extensi
 
 export function registerMagpieCommand(pi: ExtensionAPI, deps: MagpieCommandDeps): void {
   pi.registerCommand("magpie", {
-    description: "Magpie gateway: /magpie [quota|model|refresh|groups|codex]",
+    description: "Magpie gateway: /magpie [quota|model|refresh|groups|codex|mcp|skills]",
     getArgumentCompletions(prefix) {
       return buildArgumentCompletions(prefix, deps);
     },
@@ -270,11 +310,25 @@ export function registerMagpieCommand(pi: ExtensionAPI, deps: MagpieCommandDeps)
           const added = [...afterIds].filter(id => !beforeIds.has(id)).length;
           const removed = [...beforeIds].filter(id => !afterIds.has(id)).length;
           const cards = await deps.store.refresh();
+
+          const extras: string[] = [];
+          if (deps.mcpRouter?.enabled) {
+            await deps.mcpRouter.reconnect(ctx.cwd);
+            extras.push(`MCP: ${deps.mcpRouter.summary()}`);
+          }
+          let skillsChanged = false;
+          if (deps.skillRouter?.enabled) {
+            const syncResult = await deps.skillRouter.sync(ctx.cwd, { force: true });
+            skillsChanged = syncResult.changed;
+            extras.push(`skills: ${deps.skillRouter.summary()}`);
+          }
+
           deps.onStateChanged(ctx);
-          ctx.ui.notify(
-            `Magpie refreshed: ${afterIds.size} models (+${added} / -${removed}), ${cards.length} quota card${cards.length === 1 ? "" : "s"}.`,
-            "info",
-          );
+          const message = `Magpie refreshed: ${afterIds.size} models (+${added} / -${removed}), ${cards.length} quota card${cards.length === 1 ? "" : "s"}${extras.length ? `, ${extras.join(", ")}` : ""}.`;
+          if (skillsChanged && typeof ctx.reload === "function") {
+            await ctx.reload();
+          }
+          ctx.ui.notify(message, "info");
           return;
         }
 
@@ -323,7 +377,84 @@ export function registerMagpieCommand(pi: ExtensionAPI, deps: MagpieCommandDeps)
           return;
         }
 
-        ctx.ui.notify(`Unknown subcommand "${words[0]}". Use: quota, model, refresh, groups, codex.`, "error");
+        if (sub === "mcp") {
+          const router = deps.mcpRouter;
+          if (!router) {
+            ctx.ui.notify("Magpie MCP router is not available.", "warning");
+            return;
+          }
+          const op = (rest[0] ?? "status").toLowerCase();
+          if (op === "status") {
+            ctx.ui.notify(router.formatStatus(), "info");
+            return;
+          }
+          if (op === "on" || op === "off") {
+            const message = await router.setEnabled(op === "on", ctx.cwd);
+            ctx.ui.notify(message, router.lastError ? "error" : "info");
+            return;
+          }
+          if (op === "reconnect") {
+            const message = await router.reconnect(ctx.cwd);
+            ctx.ui.notify(message, router.lastError ? "error" : "info");
+            return;
+          }
+          if (op === "pi" || op === "all") {
+            const message = await router.setScope(op, ctx.cwd);
+            ctx.ui.notify(message, router.lastError ? "error" : "info");
+            return;
+          }
+          ctx.ui.notify("Usage: /magpie mcp [status|on|off|reconnect|pi|all]", "error");
+          return;
+        }
+
+        if (sub === "skills") {
+          const router = deps.skillRouter;
+          if (!router) {
+            ctx.ui.notify("Magpie skills router is not available.", "warning");
+            return;
+          }
+          const op = (rest[0] ?? "status").toLowerCase();
+          if (op === "status") {
+            ctx.ui.notify(router.formatStatus(), "info");
+            return;
+          }
+          if (op === "on" || op === "off") {
+            await router.setEnabled(op === "on");
+            await router.discover(ctx.cwd, { force: op === "on" });
+            const message = router.formatStatus();
+            if (typeof ctx.reload === "function") await ctx.reload();
+            ctx.ui.notify(message, "info");
+            return;
+          }
+          if (op === "refresh") {
+            router.invalidateCache();
+            await router.discover(ctx.cwd, { force: true });
+            const message = router.formatStatus();
+            if (typeof ctx.reload === "function") await ctx.reload();
+            ctx.ui.notify(message, router.getStatus().lastError ? "warning" : "info");
+            return;
+          }
+          if (op === "router" || op === "direct") {
+            await router.setMode(op);
+            await router.discover(ctx.cwd);
+            const message = router.formatStatus();
+            if (typeof ctx.reload === "function") await ctx.reload();
+            ctx.ui.notify(message, "info");
+            return;
+          }
+          if (op === "pi" || op === "all") {
+            await router.setScope(op);
+            await router.discover(ctx.cwd);
+            const message = router.formatStatus();
+            if (typeof ctx.reload === "function") await ctx.reload();
+            ctx.ui.notify(message, "info");
+            return;
+          }
+          ctx.ui.notify("Usage: /magpie skills [status|on|off|refresh|router|direct|pi|all]", "error");
+          return;
+        }
+
+        ctx.ui.notify(`Unknown subcommand "${words[0]}". Use: quota, model, refresh, groups, codex, mcp, skills.`, "error");
       } catch (error) {
         ctx.ui.notify(`Magpie error: ${error instanceof Error ? error.message : String(error)}`, "error");
       }
