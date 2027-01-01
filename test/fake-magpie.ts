@@ -459,6 +459,13 @@ export async function fakeMagpie() {
       return;
     }
 
+    if (path === "/v1beta/models/gemini/gemini-2.5-flash:streamGenerateContent" && method === "POST") {
+      const chunk = { candidates: [{ content: { role: "model", parts: [{ text: "gemini turn ok" }] }, finishReason: "STOP" }] };
+      response.setHeader("Content-Type", "text/event-stream");
+      response.end(`data: ${JSON.stringify(chunk)}\n\n`);
+      return;
+    }
+
     if (path === "/v1/messages" && method === "POST") {
       const events = [
         { type: "message_start", message: { id: "msg_1", type: "message", role: "assistant", content: [], model: "claude-sonnet-5", usage: { input_tokens: 1, output_tokens: 1 } } },

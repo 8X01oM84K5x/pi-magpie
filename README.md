@@ -19,6 +19,12 @@ Keep your Magpie gateway running (`magpie serve` or the desktop app; default `ht
 
 > Note: `yetone/magpie` automatically recognizes packages named `pi-magpie` and skips writing a static `providers.magpie` block into `models.json`.
 
+## Model protocols
+
+Pi chooses a request format for each Magpie model. It honors `magpie_prefers` first, then selects from `native_endpoints` when listed. If several endpoints fit or the gateway omits these hints, pi-magpie consults Pi's bundled catalog using the provider and model ID. An unlisted model inherits a provider's API only when all its catalog entries use the same one. Ambiguous routes default to Chat Completions.
+
+This lets Pi send Anthropic Messages, OpenAI Responses, Chat Completions and Gemini requests directly to Magpie. The gateway still receives the original model ID and handles account selection and routing. Discovery sends no inference requests. The selected API and gateway URL are cached together for offline use.
+
 ## Unified `/magpie` Command
 
 All interactive features live under one `/magpie` command with multi-level Tab completion:

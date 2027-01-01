@@ -10,6 +10,50 @@ import { availableResetCredits, runCodexReset } from "../src/providers/codex-res
 import { mapModel, providerConfig } from "../src/providers/magpie.js";
 import { fakeMagpie } from "./fake-magpie.js";
 
+describe("Magpie protocol discovery", () => {
+  const gateway = "https://gateway.example/prefix";
+
+  it.each<[string, string | undefined, string, string]>([
+    ["claude/claude-sonnet-5", "claude", "anthropic-messages", ""],
+    ["vps/claude/future-model", "vps/claude", "anthropic-messages", ""],
+    ["vps/codex/codex-auto-review", undefined, "openai-responses", "/v1"],
+    ["custom-alias", "anthropic", "anthropic-messages", ""],
+    ["openrouter/anthropic/claude-fable-5", "openrouter", "anthropic-messages", ""],
+    ["copilot/claude-sonnet-5", "copilot", "anthropic-messages", ""],
+    ["copilot/gpt-5.6-luna", "copilot", "openai-responses", "/v1"],
+    ["copilot/unknown", "copilot", "openai-completions", "/v1"],
+    ["google/gemini-2.5-flash", undefined, "google-generative-ai", "/v1beta"],
+    ["group/claude-sonnet-5", "group", "openai-completions", "/v1"],
+    ["custom/claude-sonnet-5", "custom", "openai-completions", "/v1"],
+  ])("resolves %s without gateway hints", (id, owned_by, api, base) => {
+    const mapped = mapModel({ id, owned_by }, gateway);
+    expect(mapped).toMatchObject({ id, api, baseUrl: gateway + base });
+  });
+
+  it("respects explicit gateway choices and breaks native endpoint ties with Pi's model API", () => {
+    const model = { id: "claude/claude-sonnet-5", owned_by: "claude" };
+    const native_endpoints = ["/v1/responses", "/v1/messages", "/v1/chat/completions"];
+    expect(mapModel({ ...model, native_endpoints }, gateway).api).toBe("anthropic-messages");
+    const chat = mapModel({ ...model, native_endpoints, magpie_prefers: "/v1/chat/completions" }, gateway);
+    expect(chat).toMatchObject({ api: "openai-completions", baseUrl: `${gateway}/v1` });
+    expect(chat).not.toHaveProperty("compat");
+    expect(mapModel({ ...model, native_endpoints: ["/v1/responses"] }, gateway).api).toBe("openai-responses");
+    expect(mapModel({ ...model, native_endpoints: ["/unknown"] }, gateway).api).toBe("openai-completions");
+  });
+
+  it("keeps gateway effort limits for adaptive Messages models without enabling adaptive mode on older ones", () => {
+    const reasoning_levels = ["low", "high", "max"];
+    const adaptive = mapModel({ id: "claude/claude-sonnet-5", reasoning_levels }, gateway);
+    expect(adaptive).toMatchObject({
+      compat: { forceAdaptiveThinking: true },
+      thinkingLevelMap: { low: "low", medium: null, high: "high", max: "max" },
+    });
+    const budget = mapModel({ id: "claude/claude-haiku-4-5", reasoning_levels }, gateway);
+    expect(budget).not.toHaveProperty("compat");
+    expect(budget).not.toHaveProperty("thinkingLevelMap");
+  });
+});
+
 describe("magpie HTTP integration", () => {
   let server: Awaited<ReturnType<typeof fakeMagpie>>;
   let client: MagpieClient;
@@ -106,6 +150,27 @@ describe("magpie HTTP integration", () => {
     server.state.error = { status: 502, message: "gateway down" };
     const fallback = await config.refreshModels!({ ...context, stored, allowNetwork: true });
     expect(fallback).toHaveLength(6);
+  });
+
+  it("persists inferred protocols and replaces them when the gateway changes its hints", async () => {
+    server.state.models = [{ id: "claude/claude-sonnet-5" }, { id: "google/gemini-2.5-flash" }];
+    const config = providerConfig(client, await client.models());
+    let stored: RefreshModelsContext["stored"];
+    const context: RefreshModelsContext = {
+      allowNetwork: false,
+      signal: new AbortController().signal,
+      publish: async publication => {
+        stored = publication.persist ?? undefined;
+        return true;
+      },
+    };
+    await config.refreshModels!(context);
+    const cached = await providerConfig(client).refreshModels!({ ...context, stored });
+    expect(cached.map(model => model.api)).toEqual(["anthropic-messages", "google-generative-ai"]);
+    expect(server.state.requests).toHaveLength(1);
+    server.state.models[0].magpie_prefers = "/v1/chat/completions";
+    const refreshed = await config.refreshModels!({ ...context, stored, allowNetwork: true });
+    expect(refreshed[0]).toMatchObject({ api: "openai-completions", baseUrl: `${server.baseUrl}/v1` });
   });
 
   it("resolves active cards via route, openai-codex takeover, and accounts?models=1 pin", async () => {

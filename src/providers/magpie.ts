@@ -1,7 +1,8 @@
 import type { Api, Model, ThinkingLevelMap } from "@earendil-works/pi-ai";
 import type { ProviderConfig, ProviderModelConfig } from "@earendil-works/pi-coding-agent";
-import { isCodexProvider, type MagpieClient } from "../lib/client.js";
+import type { MagpieClient } from "../lib/client.js";
 import type { MagpieCatalogModel } from "../types/magpie.js";
+import { apiBaseUrl, resolveProtocol } from "./protocol.js";
 
 const LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
 
@@ -37,27 +38,9 @@ function perMillion(value: string | number | undefined): number {
   return Math.round(parsed * 1_000_000 * 1_000_000) / 1_000_000;
 }
 
-function pickApi(model: MagpieCatalogModel): "openai-responses" | "anthropic-messages" | "openai-completions" {
-  const prefers = model.magpie_prefers;
-  if (prefers === "/v1/responses") return "openai-responses";
-  if (prefers === "/v1/messages") return "anthropic-messages";
-  if (prefers === "/v1/chat/completions") return "openai-completions";
-  const native = model.native_endpoints ?? [];
-  if (native.length > 0) {
-    if (native.includes("/v1/responses")) return "openai-responses";
-    if (native.includes("/v1/messages")) return "anthropic-messages";
-    return "openai-completions";
-  }
-  // When native_endpoints/magpie_prefers are stripped (e.g. named gateway keys or LAN access),
-  // keep Magpie Codex models on Responses natively instead of translating through Chat.
-  if ((model.owned_by && isCodexProvider(model.owned_by)) || /(?:^|\/)codex\/[^/]+$/i.test(model.id)) {
-    return "openai-responses";
-  }
-  return "openai-completions";
-}
-
 export function mapModel(model: MagpieCatalogModel, baseUrl: string): ProviderModelConfig {
-  const api = pickApi(model);
+  const { api, messages } = resolveProtocol(model);
+  const adaptive = messages?.forceAdaptiveThinking;
   const efforts = modelEfforts(model);
   const reasoning = Boolean(model.reasoning || efforts.length > 0);
   const contextWindow = positive(model.context_window ?? model.context_length ?? model.max_input_tokens, 128_000);
@@ -74,11 +57,13 @@ export function mapModel(model: MagpieCatalogModel, baseUrl: string): ProviderMo
     id: model.id,
     name: displayName,
     api,
-    // Anthropic's SDK appends /v1/messages; OpenAI's SDK appends /responses or /chat/completions.
-    baseUrl: api === "anthropic-messages" ? baseUrl : `${baseUrl}/v1`,
+    baseUrl: apiBaseUrl(api, baseUrl),
     reasoning,
-    ...(reasoning && api !== "anthropic-messages" && efforts.length > 0
+    ...(reasoning && (api !== "anthropic-messages" || adaptive) && efforts.length > 0
       ? { thinkingLevelMap: thinkingLevelMap(efforts) }
+      : {}),
+    ...(adaptive
+      ? { compat: { forceAdaptiveThinking: true, supportsTemperature: messages.supportsTemperature } }
       : {}),
     ...(api === "openai-responses"
       ? { compat: { supportsStrictMode: true, supportsOpenAIGrammarTools: true } }
@@ -136,7 +121,7 @@ export function providerConfig(client: MagpieClient, initialCatalog?: MagpieCata
       const cached = (context.stored?.models ?? []).filter((model): model is Model<Api> =>
         (!("type" in model) || model.type === "chat") &&
         model.provider === "magpie" &&
-        model.baseUrl === (model.api === "anthropic-messages" ? baseUrl : `${baseUrl}/v1`),
+        model.baseUrl === apiBaseUrl(model.api, baseUrl),
       );
       if (!context.allowNetwork) return cached;
       let models: ProviderModelConfig[];

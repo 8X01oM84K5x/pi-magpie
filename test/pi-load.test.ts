@@ -12,6 +12,12 @@ const PI_BIN = resolve("node_modules/.bin/pi");
 
 it("loads from an isolated copy without node_modules in bundled Pi (models, openai-codex, MCP, skills)", async () => {
   const server = await fakeMagpie();
+  // A shared gateway key gets no routing hints.
+  for (const model of server.state.models) {
+    delete model.magpie_prefers;
+    delete model.native_endpoints;
+  }
+  server.state.models.push({ id: "gemini/gemini-2.5-flash", owned_by: "gemini" });
   const directory = await mkdtemp(join(tmpdir(), "pi-magpie-isolated-"));
   let closed = false;
   try {
@@ -66,6 +72,15 @@ it("loads from an isolated copy without node_modules in bundled Pi (models, open
     const codexPrinted = await codexRun;
     expect(codexPrinted.stdout).toContain("through magpie (codex/gpt-5.6-luna)");
 
+    const geminiRun = exec(PI_BIN, [
+      "--no-extensions", "--no-skills", "--no-prompt-templates", "--no-themes", "--no-context-files", "--no-session",
+      "-e", extCopyDir, "--model", "magpie/gemini/gemini-2.5-flash", "-p", "hi",
+    ], { ...options, timeout: 15_000 });
+    geminiRun.child.stdin?.end();
+    expect((await geminiRun).stdout).toContain("gemini turn ok");
+    const gemini = server.state.requests.find(r => r.path === "/v1beta/models/gemini/gemini-2.5-flash:streamGenerateContent");
+    expect(JSON.parse(gemini!.body)).toMatchObject({ contents: expect.any(Array) });
+
     // End-to-end check: MCP router & skills router load dynamically in a real Pi print run without mutating agentDir.
     const probeExt = join(directory, "probe.ts");
     await writeFile(probeExt, [
@@ -86,7 +101,7 @@ it("loads from an isolated copy without node_modules in bundled Pi (models, open
       "--no-skills", "--no-prompt-templates", "--no-themes", "--no-context-files", "--no-session",
       "-e", extCopyDir,
       "-e", probeExt,
-      "--model", "magpie/claude/claude-sonnet-5",
+      "--model", "magpie/claude/claude-sonnet-5", "--thinking", "high",
       "-p", "hi",
     ], { ...options, timeout: 15_000 });
     printRun.child.stdin?.end();
@@ -110,6 +125,20 @@ it("loads from an isolated copy without node_modules in bundled Pi (models, open
     expect(combined).toContain("PROBE_HAS_STUB_SKILL=false");
     expect(combined).toContain("PROBE_HAS_MANUAL_SKILL=false");
     expect(combined).toContain("main turn ok");
+    // Gateway keys strip endpoint hints from the catalog, but Claude must still use the
+    // native Anthropic endpoint with the original model ID and Anthropic request format.
+    const anthropicRequests = server.state.requests.filter(r => r.method === "POST" && r.path === "/v1/messages");
+    expect(anthropicRequests).toHaveLength(1);
+    expect(anthropicRequests[0]!.apiKey).toBe("smoke-token");
+    expect(JSON.parse(anthropicRequests[0]!.body)).toMatchObject({
+      model: "claude/claude-sonnet-5",
+      max_tokens: expect.any(Number),
+      messages: expect.any(Array),
+      thinking: { type: "adaptive" },
+      output_config: { effort: "high" },
+      stream: true,
+    });
+    expect(server.state.requests.some(r => r.path === "/v1/chat/completions")).toBe(false);
     // Verify Pi's built-in MCP client connected to our dynamically registered Magpie hub.
     expect(server.state.mcpCalls.filter(c => c.scope === "pi" && c.method === "initialize").length).toBeGreaterThanOrEqual(3);
     expect(existsSync(join(agentDir, "models.json"))).toBe(false);
