@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -6,7 +6,9 @@ import {
   applyRuntimeOverrides,
   clearRuntimeOverrides,
   loadConfig,
+  loadSettings,
   normalizeMagpieAddr,
+  saveSettings,
   setRuntimeOverrides,
 } from "../src/config.js";
 
@@ -39,6 +41,8 @@ describe("magpie config", () => {
       skillsRouter: true,
       skillsMode: "router",
       skillsScope: "auto",
+      statusMode: "adaptive",
+      showProvider: true,
     });
   });
 
@@ -102,6 +106,8 @@ describe("magpie config", () => {
       skillsRouter: true,
       skillsMode: "router",
       skillsScope: "all",
+      statusMode: "adaptive",
+      showProvider: true,
     });
 
     setRuntimeOverrides({ mcpRouter: false, skillsMode: "direct", openaiCodex: false });
@@ -111,6 +117,218 @@ describe("magpie config", () => {
     expect(overridden.openaiCodex).toBe(false);
     clearRuntimeOverrides();
     expect(applyRuntimeOverrides(cfg).mcpRouter).toBe(true);
+  });
+
+  it("fills statusMode and showProvider from valid project/global values with adaptive/true defaults", async () => {
+    const root = await makeTempDir();
+    const agentDir = join(root, "agent");
+    const projectDir = join(root, "project");
+    await mkdir(join(agentDir, "extensions"), { recursive: true });
+    await mkdir(join(projectDir, ".pi"), { recursive: true });
+
+    await writeFile(
+      join(agentDir, "extensions", "magpie.json"),
+      JSON.stringify({ statusMode: "compact", showProvider: false }),
+    );
+    let cfg = await loadConfig(projectDir, agentDir, {}, root);
+    expect(cfg.statusMode).toBe("compact");
+    expect(cfg.showProvider).toBe(false);
+
+    await writeFile(
+      join(projectDir, ".pi", "magpie.json"),
+      JSON.stringify({ statusMode: "classic", showProvider: true }),
+    );
+    cfg = await loadConfig(projectDir, agentDir, {}, root);
+    expect(cfg.statusMode).toBe("classic");
+    expect(cfg.showProvider).toBe(true);
+
+    await writeFile(
+      join(projectDir, ".pi", "magpie.json"),
+      JSON.stringify({ statusMode: "bogus", showProvider: "nope" }),
+    );
+    cfg = await loadConfig(projectDir, agentDir, {}, root);
+    expect(cfg.statusMode).toBe("compact");
+    expect(cfg.showProvider).toBe(false);
+  });
+
+  it("reports project and effective env locks with env winning", async () => {
+    const root = await makeTempDir();
+    const projectDir = join(root, "project");
+    await mkdir(join(projectDir, ".pi"), { recursive: true });
+    await writeFile(
+      join(projectDir, ".pi", "magpie.json"),
+      JSON.stringify({
+        usageStatus: false,
+        quotaWarnings: true,
+        openaiCodex: true,
+        mcpRouter: true,
+        mcpScope: "pi",
+        skillsRouter: false,
+        skillsMode: "direct",
+        skillsScope: "pi",
+        statusMode: "compact",
+        showProvider: false,
+      }),
+    );
+
+    const { locked } = await loadSettings(projectDir, join(root, "agent"), {
+      MAGPIE_OPENAI_CODEX: "",
+      MAGPIE_MCP: "on",
+      MAGPIE_MCP_SCOPE: "all",
+      MAGPIE_SKILLS_MODE: "bogus",
+    });
+    expect(locked).toEqual({
+      usageStatus: ".pi/magpie.json",
+      quotaWarnings: ".pi/magpie.json",
+      openaiCodex: ".pi/magpie.json",
+      mcpRouter: "MAGPIE_MCP",
+      mcpScope: "MAGPIE_MCP_SCOPE",
+      skillsRouter: ".pi/magpie.json",
+      skillsMode: ".pi/magpie.json",
+      skillsScope: ".pi/magpie.json",
+      statusMode: ".pi/magpie.json",
+      showProvider: ".pi/magpie.json",
+    });
+  });
+
+  it("ignores invalid env values and missing project config when computing locks", async () => {
+    const root = await makeTempDir();
+    const { locked } = await loadSettings(join(root, "project"), join(root, "agent"), {
+      MAGPIE_MCP_SCOPE: "invalid",
+      MAGPIE_SKILLS: "off",
+      MAGPIE_SKILLS_MODE: "direct",
+    });
+    expect(locked).toEqual({
+      skillsRouter: "MAGPIE_SKILLS",
+      skillsMode: "MAGPIE_SKILLS_MODE",
+    });
+  });
+
+  it("extracts only the 10 non-secret settings with defaults", async () => {
+    const root = await makeTempDir();
+    const { values } = await loadSettings(join(root, "project"), join(root, "agent"), { MAGPIE_API_KEY: "secret" });
+    expect(Object.keys(values).sort()).toEqual([
+      "mcpRouter",
+      "mcpScope",
+      "openaiCodex",
+      "quotaWarnings",
+      "showProvider",
+      "skillsMode",
+      "skillsRouter",
+      "skillsScope",
+      "statusMode",
+      "usageStatus",
+    ]);
+    expect(values.statusMode).toBe("adaptive");
+    expect(values.showProvider).toBe(true);
+    expect(values).not.toHaveProperty("baseUrl");
+    expect(values).not.toHaveProperty("apiKey");
+    expect(values).not.toHaveProperty("authToken");
+  });
+
+  it("saves settings while preserving existing fields and writes atomically with 0600", async () => {
+    const root = await makeTempDir();
+    const agentDir = join(root, "agent");
+    const dir = join(agentDir, "extensions");
+    await mkdir(dir, { recursive: true });
+    const path = join(dir, "magpie.json");
+    await writeFile(
+      path,
+      JSON.stringify({
+        baseUrl: "http://keep.example:3425",
+        apiKey: "sk-existing-secret",
+        authToken: "keep-token",
+        unknownField: { nested: true },
+        usageStatus: false,
+      }),
+    );
+
+    await saveSettings({ statusMode: "minimal", showProvider: false, mcpScope: "pi" }, agentDir);
+
+    const saved = JSON.parse(await readFile(path, "utf8")) as Record<string, unknown>;
+    expect(saved).toEqual({
+      baseUrl: "http://keep.example:3425",
+      apiKey: "sk-existing-secret",
+      authToken: "keep-token",
+      unknownField: { nested: true },
+      usageStatus: false,
+      statusMode: "minimal",
+      showProvider: false,
+      mcpScope: "pi",
+    });
+    expect((await stat(path)).mode & 0o777).toBe(0o600);
+    expect(await readdir(dir)).toEqual(["magpie.json"]);
+
+    const cfg = await loadConfig(join(root, "project"), agentDir, {}, root);
+    expect(cfg.statusMode).toBe("minimal");
+    expect(cfg.showProvider).toBe(false);
+    expect(cfg.mcpScope).toBe("pi");
+    expect(cfg.usageStatus).toBe(false);
+  });
+
+  it("does not touch files for empty patches", async () => {
+    const root = await makeTempDir();
+    const agentDir = join(root, "agent");
+    await saveSettings({}, agentDir);
+    await saveSettings({ statusMode: undefined, showProvider: undefined }, agentDir);
+    await expect(stat(join(agentDir, "extensions"))).rejects.toThrow();
+  });
+
+  it("rejects malformed global JSON without overwriting it", async () => {
+    const root = await makeTempDir();
+    const agentDir = join(root, "agent");
+    const dir = join(agentDir, "extensions");
+    await mkdir(dir, { recursive: true });
+    const path = join(dir, "magpie.json");
+    await writeFile(path, "{broken");
+
+    await expect(saveSettings({ statusMode: "bar" }, agentDir)).rejects.toThrow("Invalid magpie settings");
+    expect(await readFile(path, "utf8")).toBe("{broken");
+    expect(await readdir(dir)).toEqual(["magpie.json"]);
+  });
+
+  it("writes only allowlisted settings and no resolved env/project secrets", async () => {
+    const root = await makeTempDir();
+    const agentDir = join(root, "agent");
+    const projectDir = join(root, "project");
+    await mkdir(join(projectDir, ".pi"), { recursive: true });
+    await writeFile(
+      join(projectDir, ".pi", "magpie.json"),
+      JSON.stringify({ apiKey: "proj-secret", statusMode: "compact" }),
+    );
+    const { values } = await loadSettings(
+      projectDir,
+      agentDir,
+      { MAGPIE_KEY: "sk-env-secret", MAGPIE_MCP_SCOPE: "pi", MAGPIE_SKILLS_MODE: "direct" },
+    );
+    expect(values.statusMode).toBe("compact");
+    expect(values.showProvider).toBe(true);
+    expect(values.mcpScope).toBe("pi");
+    expect(values.skillsMode).toBe("direct");
+
+    const patch = {
+      ...values,
+      baseUrl: "http://evil.example",
+      apiKey: "extra-secret",
+      authToken: "token-secret",
+      unknown: 1,
+    };
+    await saveSettings(patch, agentDir);
+
+    const path = join(agentDir, "extensions", "magpie.json");
+    const raw = await readFile(path, "utf8");
+    const saved = JSON.parse(raw) as Record<string, unknown>;
+    expect(Object.keys(saved).sort()).toEqual(Object.keys(values).sort());
+    expect(raw).not.toContain("proj-secret");
+    expect(raw).not.toContain("sk-env-secret");
+    expect(raw).not.toContain("evil");
+    expect(raw).not.toContain("token-secret");
+    expect(saved).not.toHaveProperty("baseUrl");
+    expect(saved).not.toHaveProperty("apiKey");
+    expect(saved).not.toHaveProperty("authToken");
+    expect(saved.statusMode).toBe("compact");
+    expect(saved.mcpScope).toBe("pi");
+    expect(saved.skillsMode).toBe("direct");
   });
 
   it("normalizes MAGPIE_ADDR forms", () => {

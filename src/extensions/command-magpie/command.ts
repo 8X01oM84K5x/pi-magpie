@@ -1,5 +1,6 @@
 import type { ExtensionAPI, ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
 import { fuzzyMatch, type AutocompleteItem } from "@earendil-works/pi-tui";
+import { loadSettings, saveSettings, setRuntimeOverrides } from "../../config.js";
 import { isCodexProvider } from "../../lib/client.js";
 import { formatGroupOff, getGroupOff, isGroup, recordGroupResponse, type Groups } from "../../lib/groups.js";
 import type { McpRouterController } from "../../lib/mcp-router.js";
@@ -11,6 +12,7 @@ import { maskEmails } from "../../utils/privacy.js";
 import { formatCard } from "../usage-tool/format.js";
 import { pickMagpieModel } from "./components/model-picker.js";
 import { QuotasComponent, type DashboardAction } from "./components/quotas-display.js";
+import { openSettings } from "./components/settings.js";
 
 const SUBCOMMANDS: Array<{ name: string; description: string }> = [
   { name: "quota", description: "Show quotas, credits, balances, and resets (alias: usage)" },
@@ -20,6 +22,7 @@ const SUBCOMMANDS: Array<{ name: string; description: string }> = [
   { name: "codex", description: "Inspect or toggle openai-codex takeover (status|on|off)" },
   { name: "mcp", description: "Inspect or manage Magpie MCP router (status|on|off|reconnect|pi|all)" },
   { name: "skills", description: "Inspect or manage Magpie skills router (status|on|off|refresh|router|direct|pi|all)" },
+  { name: "settings", description: "Configure the quota footer, warnings, routing and skills" },
 ];
 
 export interface MagpieCommandDeps {
@@ -280,9 +283,37 @@ async function handleQuota(args: string[], deps: MagpieCommandDeps, ctx: Extensi
   }
 }
 
+async function handleSettings(deps: MagpieCommandDeps, ctx: ExtensionCommandContext): Promise<void> {
+  // Edit persistent preferences. Temporary command overrides stay session-local.
+  const { values, locked } = await loadSettings(ctx.cwd);
+  if (!ctx.hasUI || ctx.mode !== "tui") {
+    ctx.ui.notify(Object.entries(values).map(([name, value]) => `${name} = ${value}`).join("\n"), "info");
+    return;
+  }
+  const patch = await openSettings(ctx, values, locked);
+  if (!patch || !Object.keys(patch).length) return;
+  await saveSettings(patch);
+
+  const routingKeys = ["openaiCodex", "mcpRouter", "mcpScope", "skillsRouter", "skillsMode", "skillsScope"] as const;
+  const changed = routingKeys.filter(key => key in patch);
+  for (const key of changed) setRuntimeOverrides({ [key]: undefined });
+  Object.assign(deps.store.client.config, patch);
+  deps.onStateChanged(ctx);
+  if (!changed.length) {
+    ctx.ui.notify("Magpie settings saved.", "info");
+    return;
+  }
+  if (!ctx.isIdle()) {
+    ctx.ui.notify("Magpie settings saved. Run /reload when idle to apply routing changes.", "info");
+    return;
+  }
+  ctx.ui.notify("Magpie settings saved. Reloading routing and skills…", "info");
+  await ctx.reload();
+}
+
 export function registerMagpieCommand(pi: ExtensionAPI, deps: MagpieCommandDeps): void {
   pi.registerCommand("magpie", {
-    description: "Magpie gateway: /magpie [quota|model|refresh|groups|codex|mcp|skills]",
+    description: "Magpie gateway: /magpie [quota|model|refresh|groups|codex|mcp|skills|settings]",
     getArgumentCompletions(prefix) {
       return buildArgumentCompletions(prefix, deps);
     },
@@ -292,6 +323,11 @@ export function registerMagpieCommand(pi: ExtensionAPI, deps: MagpieCommandDeps)
         const words = trimmed ? trimmed.split(/\s+/) : [];
         const sub = (words[0] ?? "quota").toLowerCase();
         const rest = words.slice(1);
+
+        if (sub === "settings") {
+          await handleSettings(deps, ctx);
+          return;
+        }
 
         if (sub === "quota" || sub === "usage") {
           await handleQuota(rest, deps, ctx);
@@ -454,7 +490,7 @@ export function registerMagpieCommand(pi: ExtensionAPI, deps: MagpieCommandDeps)
           return;
         }
 
-        ctx.ui.notify(`Unknown subcommand "${words[0]}". Use: quota, model, refresh, groups, codex, mcp, skills.`, "error");
+        ctx.ui.notify(`Unknown subcommand "${words[0]}". Use: ${SUBCOMMANDS.map(item => item.name).join(", ")}.`, "error");
       } catch (error) {
         ctx.ui.notify(`Magpie error: ${error instanceof Error ? error.message : String(error)}`, "error");
       }

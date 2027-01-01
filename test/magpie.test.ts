@@ -272,7 +272,8 @@ describe("magpie HTTP integration", () => {
     await store.get(undefined, true);
     const deps = { store };
 
-    expect(buildArgumentCompletions("", deps)?.map(i => i.label)).toEqual(["quota", "model", "refresh", "groups", "codex", "mcp", "skills"]);
+    expect(buildArgumentCompletions("", deps)?.map(i => i.label)).toEqual(["quota", "model", "refresh", "groups", "codex", "mcp", "skills", "settings"]);
+    expect(buildArgumentCompletions("set", deps)?.map(i => i.label)).toEqual(["settings"]);
     expect(buildArgumentCompletions("q", deps)?.map(i => i.label)).toEqual(["quota"]);
     expect(buildArgumentCompletions("quota ", deps)?.some(i => i.label === "refresh")).toBe(true);
     expect(buildArgumentCompletions("quota ", deps)?.some(i => i.label === "openai-codex")).toBe(true);

@@ -71,8 +71,8 @@ export default async function magpie(pi: ExtensionAPI): Promise<void> {
   }
 
   function paintStatus(ctx: ExtensionContext): void {
-    if (!ctx.hasUI || !config.usageStatus) return;
-    if (!isMagpieActive(ctx)) {
+    if (!ctx.hasUI) return;
+    if (!config.usageStatus || !isMagpieActive(ctx)) {
       ctx.ui.setStatus(STATUS_KEY, undefined);
       return;
     }
@@ -86,13 +86,14 @@ export default async function magpie(pi: ExtensionAPI): Promise<void> {
       codexProvider: client.codexProvider,
     });
     const groupOff = ctx.model?.provider === "magpie" ? getGroupOff(groups, ctx.model.id) : undefined;
+    const display = { mode: config.statusMode, showProvider: config.showProvider, theme: ctx.ui.theme };
     const text = formatStatus({
+      ...display,
       activeCards: active.length ? active : (cards.length && !groupOff ? [] : cards),
       allCards: cards,
       modelId: ctx.model?.provider === "magpie" ? ctx.model.id : undefined,
       route: ctx.model?.provider === "magpie" ? route : undefined,
       groupOff,
-      theme: ctx.ui.theme,
     });
     if (text) {
       ctx.ui.setStatus(STATUS_KEY, text);
@@ -101,7 +102,7 @@ export default async function magpie(pi: ExtensionAPI): Promise<void> {
     } else if (ctx.model?.provider === "magpie" && isGroup(ctx.model.id)) {
       ctx.ui.setStatus(STATUS_KEY, `magpie: ${ctx.model.id}`);
     } else {
-      const overview = formatStatus({ activeCards: cards, allCards: cards, theme: ctx.ui.theme });
+      const overview = formatStatus({ ...display, activeCards: cards });
       ctx.ui.setStatus(STATUS_KEY, overview || "magpie: quota unavailable");
     }
   }

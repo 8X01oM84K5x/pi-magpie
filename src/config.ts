@@ -1,10 +1,12 @@
-import { readFile } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
+import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
 
 export type MagpieTargetScope = "auto" | "pi" | "all";
 export type MagpieSkillsMode = "router" | "direct";
+export type StatusMode = "adaptive" | "compact" | "minimal" | "bar" | "classic";
 
 export interface MagpieConfig {
   baseUrl: string;
@@ -24,24 +26,19 @@ export interface MagpieConfig {
   skillsMode: MagpieSkillsMode;
   /** Which Magpie Library skills to include: "auto", "pi", or "all". */
   skillsScope: MagpieTargetScope;
+  /** Status footer layout. */
+  statusMode?: StatusMode;
+  /** Whether the status footer shows the active provider. */
+  showProvider?: boolean;
 }
+
+export type MagpieSettings = Required<Omit<MagpieConfig, "baseUrl" | "apiKey" | "authToken">>;
 
 export type MagpieRuntimeOverrides = Partial<
   Pick<MagpieConfig, "mcpRouter" | "mcpScope" | "skillsRouter" | "skillsMode" | "skillsScope" | "openaiCodex">
 >;
 
-interface MagpieFileConfig {
-  baseUrl?: unknown;
-  apiKey?: unknown;
-  usageStatus?: unknown;
-  quotaWarnings?: unknown;
-  openaiCodex?: unknown;
-  mcpRouter?: unknown;
-  mcpScope?: unknown;
-  skillsRouter?: unknown;
-  skillsMode?: unknown;
-  skillsScope?: unknown;
-}
+type SettingsLocks = Partial<Record<keyof MagpieSettings, string>>;
 
 const RUNTIME_OVERRIDES_KEY = Symbol.for("pi-magpie.runtime-overrides");
 
@@ -144,6 +141,19 @@ function parseSkillsMode(value: unknown): MagpieSkillsMode | undefined {
   return undefined;
 }
 
+function parseStatusMode(value: unknown): StatusMode | undefined {
+  if (typeof value !== "string") return undefined;
+  const normalized = value.trim().toLowerCase();
+  if (normalized === "adaptive" || normalized === "compact" || normalized === "minimal" || normalized === "bar" || normalized === "classic") {
+    return normalized;
+  }
+  return undefined;
+}
+
+function parseFileBool(value: unknown): boolean | undefined {
+  return typeof value === "boolean" ? value : undefined;
+}
+
 function normalizeBaseUrl(raw: string): { baseUrl: string; hostname: string } {
   let url: URL;
   try {
@@ -169,9 +179,7 @@ export async function loadConfig(
   env: NodeJS.ProcessEnv = process.env,
   home = homedir(),
 ): Promise<MagpieConfig> {
-  const globalCfg = await readJsonObject(join(agentDir, "extensions", "magpie.json"), "magpie settings", true) as MagpieFileConfig;
-  const projectCfg = await readJsonObject(join(cwd, ".pi", "magpie.json"), "magpie settings", true) as MagpieFileConfig;
-  const input: MagpieFileConfig = { ...globalCfg, ...projectCfg };
+  const { input, values } = await readPreferences(cwd, agentDir, env);
 
   const magpieDir = magpieConfigDir(env, home);
   const magpieSettings = await readJsonObject(join(magpieDir, "settings.json"), "magpie app settings", false);
@@ -197,29 +205,81 @@ export async function loadConfig(
   }
   const authToken = apiKey ?? (localKey ? `${localKey}-pi` : "magpie-pi");
 
-  const envCodex = parseBoolEnv(env.MAGPIE_OPENAI_CODEX);
-  const openaiCodex = envCodex !== undefined ? envCodex : input.openaiCodex !== false;
+  return { baseUrl, apiKey, authToken, ...values };
+}
 
-  const envMcp = parseBoolEnv(env.MAGPIE_MCP);
-  const mcpRouter = envMcp !== undefined ? envMcp : input.mcpRouter !== false;
-  const mcpScope = parseTargetScope(env.MAGPIE_MCP_SCOPE) ?? parseTargetScope(input.mcpScope) ?? "auto";
+// One allowlist drives startup, the settings panel's source labels and disk writes.
+type Preference<T> = {
+  fallback: T;
+  parse: (raw: unknown) => T | undefined;
+  env?: string;
+};
+const preferences: { [K in keyof MagpieSettings]: Preference<MagpieSettings[K]> } = {
+  usageStatus: { fallback: true, parse: parseFileBool },
+  statusMode: { fallback: "adaptive", parse: parseStatusMode },
+  showProvider: { fallback: true, parse: parseFileBool },
+  quotaWarnings: { fallback: true, parse: parseFileBool },
+  openaiCodex: { fallback: true, parse: parseFileBool, env: "MAGPIE_OPENAI_CODEX" },
+  mcpRouter: { fallback: true, parse: parseFileBool, env: "MAGPIE_MCP" },
+  mcpScope: { fallback: "auto", parse: parseTargetScope, env: "MAGPIE_MCP_SCOPE" },
+  skillsRouter: { fallback: true, parse: parseFileBool, env: "MAGPIE_SKILLS" },
+  skillsMode: { fallback: "router", parse: parseSkillsMode, env: "MAGPIE_SKILLS_MODE" },
+  skillsScope: { fallback: "auto", parse: parseTargetScope, env: "MAGPIE_SKILLS_SCOPE" },
+};
+const SETTINGS_KEYS = Object.keys(preferences) as (keyof MagpieSettings)[];
 
-  const envSkills = parseBoolEnv(env.MAGPIE_SKILLS);
-  const skillsRouter = envSkills !== undefined ? envSkills : input.skillsRouter !== false;
-  const skillsMode = parseSkillsMode(env.MAGPIE_SKILLS_MODE) ?? parseSkillsMode(input.skillsMode) ?? "router";
-  const skillsScope = parseTargetScope(env.MAGPIE_SKILLS_SCOPE) ?? parseTargetScope(input.skillsScope) ?? "auto";
+async function readPreferences(cwd: string, agentDir: string, env: NodeJS.ProcessEnv) {
+  const global = await readJsonObject(join(agentDir, "extensions", "magpie.json"), "magpie settings", true);
+  const project = await readJsonObject(join(cwd, ".pi", "magpie.json"), "magpie settings", true);
+  const locked: SettingsLocks = {};
+  const values = {} as MagpieSettings;
+  function resolve<K extends keyof MagpieSettings>(key: K) {
+    const { fallback, parse, env: variable } = preferences[key];
+    const raw = variable ? env[variable] : undefined;
+    const fromEnv = parse(typeof fallback === "boolean" ? parseBoolEnv(raw) : raw);
+    const fromProject = parse(project[key]);
+    if (fromEnv !== undefined) locked[key] = variable;
+    else if (fromProject !== undefined) locked[key] = ".pi/magpie.json";
+    values[key] = fromEnv ?? fromProject ?? parse(global[key]) ?? fallback;
+  }
+  SETTINGS_KEYS.forEach(resolve);
+  return { input: { ...global, ...project }, values, locked };
+}
 
-  return {
-    baseUrl,
-    apiKey,
-    authToken,
-    usageStatus: input.usageStatus !== false,
-    quotaWarnings: input.quotaWarnings !== false,
-    openaiCodex,
-    mcpRouter,
-    mcpScope,
-    skillsRouter,
-    skillsMode,
-    skillsScope,
-  };
+/** The panel receives only editable preference fields and the sources of locked rows. */
+export async function loadSettings(
+  cwd: string,
+  agentDir = getAgentDir(),
+  env: NodeJS.ProcessEnv = process.env,
+) {
+  const { values, locked } = await readPreferences(cwd, agentDir, env);
+  return { values, locked };
+}
+
+/** Persist non-secret settings to the global config without touching unknown or credential fields. */
+export async function saveSettings(
+  patch: Partial<MagpieSettings>,
+  agentDir = getAgentDir(),
+): Promise<void> {
+  const updates: Record<string, unknown> = {};
+  for (const key of SETTINGS_KEYS) {
+    const value = preferences[key].parse(patch[key]);
+    if (value !== undefined) updates[key] = value;
+  }
+  if (Object.keys(updates).length === 0) return;
+
+  const dir = join(agentDir, "extensions");
+  const path = join(dir, "magpie.json");
+  const existing = await readJsonObject(path, "magpie settings", true);
+  const next = { ...existing, ...updates };
+
+  await mkdir(dir, { recursive: true });
+  const tempPath = join(dir, `.magpie.json.${process.pid}.${randomUUID()}.tmp`);
+  try {
+    await writeFile(tempPath, `${JSON.stringify(next, null, 2)}\n`, { mode: 0o600 });
+    await rename(tempPath, path);
+  } catch (error) {
+    await rm(tempPath, { force: true }).catch(() => {});
+    throw error;
+  }
 }

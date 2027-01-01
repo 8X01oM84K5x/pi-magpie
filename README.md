@@ -40,12 +40,31 @@ All interactive features live under one `/magpie` command with multi-level Tab c
 | `/magpie codex [status\|on\|off]` | Inspect or dynamically toggle `openai-codex` takeover without `/reload`. |
 | `/magpie mcp [status\|on\|off\|reconnect\|pi\|all]` | Inspect, toggle, reconnect, or switch scope (`/mcp/magpie/hub/pi` vs `/mcp/magpie/hub`) for Magpie's MCP router. |
 | `/magpie skills [status\|on\|off\|refresh\|router\|direct\|pi\|all]` | Inspect, toggle, refresh, switch mode (`router` vs `direct`), or switch scope (`pi` vs `all`) for Magpie's skills router. |
+| `/magpie settings` | Preview the quota footer and edit persistent preferences for warnings, Codex, MCP and skills. |
+
+## Quota footer and settings
+
+Open `/magpie settings`. Use `Tab` and `Shift+Tab` to switch sections, `↑` and `↓` to select a row, and `←`, `→` or `Space` to change its value. The preview uses sample quotas. `Enter` saves changes across all sections. `Esc` discards them.
+
+The circles `○ ◔ ◑ ◕ ●` show increasing **remaining** quota. `○` means exhausted and `?` means no reading yet. `5h` and `7d` identify the five-hour and weekly limits. The footer uses Pi's existing `magpie-usage` status slot, so it can share a row with other extensions.
+
+The shorter layouts show one active account. `+2` means two more accounts match, and `⚠ 2` means two additional warnings. Adaptive and minimal modes keep balances and reset credits in `/magpie` when percentage gauges are available.
+
+| Mode | What appears |
+| --- | --- |
+| `adaptive` (default) | `Claude  5h ◕  7d ●` during normal use. At risk, the affected window adds a percentage. High risk adds a reset countdown when available. |
+| `compact` | Circles with exact percentages. |
+| `minimal` | Circles without percentages. |
+| `bar` | Short horizontal bars with percentages. |
+| `classic` | Original text format, such as `Claude 5h:88% weekly:85%`. |
+
+Footer and warning changes apply immediately. Saving routing or skills settings reloads Pi's extensions once when idle. If Pi is busy, run `/reload` after the turn. The existing `/magpie codex`, `/magpie mcp` and `/magpie skills` commands still control the current session.
 
 ## Configuration
 
 Priority: environment variables > project `.pi/magpie.json` > global `<agentDir>/extensions/magpie.json` > Magpie's read-only `~/.config/magpie/settings.json` (`port`, `localKey`) > defaults (`http://127.0.0.1:3425`).
 
-No config files are ever auto-created or modified.
+Startup and discovery are read-only. Saving in `/magpie settings` writes only changed preferences to `<agentDir>/extensions/magpie.json` and preserves other fields. Settings controlled by the project or environment show their source and are read-only in the panel. The panel never imports credentials from the environment or project.
 
 ```sh
 export MAGPIE_URL=http://127.0.0.1:3425      # or MAGPIE_GW_URL / MAGPIE_ADDR
@@ -64,6 +83,8 @@ Or `.pi/magpie.json`:
 {
   "baseUrl": "http://127.0.0.1:3425",
   "usageStatus": true,
+  "statusMode": "adaptive",
+  "showProvider": true,
   "quotaWarnings": true,
   "openaiCodex": true,
   "mcpRouter": true,
