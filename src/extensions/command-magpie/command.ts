@@ -325,10 +325,10 @@ export function registerMagpieCommand(pi: ExtensionAPI, deps: MagpieCommandDeps)
 
           deps.onStateChanged(ctx);
           const message = `Magpie refreshed: ${afterIds.size} models (+${added} / -${removed}), ${cards.length} quota card${cards.length === 1 ? "" : "s"}${extras.length ? `, ${extras.join(", ")}` : ""}.`;
+          ctx.ui.notify(message, "info");
           if (skillsChanged && typeof ctx.reload === "function") {
             await ctx.reload();
           }
-          ctx.ui.notify(message, "info");
           return;
         }
 
@@ -422,32 +422,32 @@ export function registerMagpieCommand(pi: ExtensionAPI, deps: MagpieCommandDeps)
             await router.setEnabled(op === "on");
             await router.discover(ctx.cwd, { force: op === "on" });
             const message = router.formatStatus();
-            if (typeof ctx.reload === "function") await ctx.reload();
             ctx.ui.notify(message, "info");
+            if (typeof ctx.reload === "function") await ctx.reload();
             return;
           }
           if (op === "refresh") {
             router.invalidateCache();
             await router.discover(ctx.cwd, { force: true });
             const message = router.formatStatus();
-            if (typeof ctx.reload === "function") await ctx.reload();
             ctx.ui.notify(message, router.getStatus().lastError ? "warning" : "info");
+            if (typeof ctx.reload === "function") await ctx.reload();
             return;
           }
           if (op === "router" || op === "direct") {
             await router.setMode(op);
             await router.discover(ctx.cwd);
             const message = router.formatStatus();
-            if (typeof ctx.reload === "function") await ctx.reload();
             ctx.ui.notify(message, "info");
+            if (typeof ctx.reload === "function") await ctx.reload();
             return;
           }
           if (op === "pi" || op === "all") {
             await router.setScope(op);
             await router.discover(ctx.cwd);
             const message = router.formatStatus();
-            if (typeof ctx.reload === "function") await ctx.reload();
             ctx.ui.notify(message, "info");
+            if (typeof ctx.reload === "function") await ctx.reload();
             return;
           }
           ctx.ui.notify("Usage: /magpie skills [status|on|off|refresh|router|direct|pi|all]", "error");

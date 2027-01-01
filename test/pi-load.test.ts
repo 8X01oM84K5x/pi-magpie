@@ -1,6 +1,7 @@
 import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { promisify } from "node:util";
 import { expect, it } from "vitest";
@@ -9,18 +10,21 @@ import { fakeMagpie } from "./fake-magpie.js";
 const exec = promisify(execFile);
 const PI_BIN = resolve("node_modules/.bin/pi");
 
-it("loads in Pi, lists dynamic magpie models without models.json, and retains catalog offline", async () => {
+it("loads from an isolated copy without node_modules in bundled Pi (models, openai-codex, MCP, skills)", async () => {
   const server = await fakeMagpie();
-  const output = resolve(".test-output");
-  await mkdir(output, { recursive: true });
-  const directory = await mkdtemp(join(output, "pi-load-"));
+  const directory = await mkdtemp(join(tmpdir(), "pi-magpie-isolated-"));
   let closed = false;
   try {
+    const extCopyDir = join(directory, "ext-copy");
+    await mkdir(extCopyDir, { recursive: true });
+    await cp(resolve("src"), join(extCopyDir, "src"), { recursive: true });
+    await cp(resolve("package.json"), join(extCopyDir, "package.json"));
+
     const agentDir = join(directory, "agent");
     const cacheDir = join(directory, "cache");
     const args = [
       "--no-extensions", "--no-skills", "--no-prompt-templates", "--no-themes", "--no-context-files",
-      "-e", resolve("."), "--list-models", "magpie",
+      "-e", extCopyDir, "--list-models", "magpie",
     ];
     const options = {
       cwd: directory,
@@ -50,6 +54,18 @@ it("loads in Pi, lists dynamic magpie models without models.json, and retains ca
     // Must never send a plain GET probe to /backend-api/codex/responses.
     expect(server.state.requests.some(r => r.path === "/backend-api/codex/responses" && r.method === "GET")).toBe(false);
 
+    // Stream openai-codex/gpt-5.6-luna from the isolated node_modules-free copy to verify
+    // openai-codex-responses resolves purely via VIRTUAL_MODULES["@earendil-works/pi-ai"].
+    const codexRun = exec(PI_BIN, [
+      "--no-extensions", "--no-skills", "--no-prompt-templates", "--no-themes", "--no-context-files", "--no-session",
+      "-e", extCopyDir,
+      "--model", "openai-codex/gpt-5.6-luna",
+      "-p", "hi",
+    ], { ...options, timeout: 15_000 });
+    codexRun.child.stdin?.end();
+    const codexPrinted = await codexRun;
+    expect(codexPrinted.stdout).toContain("through magpie (codex/gpt-5.6-luna)");
+
     // End-to-end check: MCP router & skills router load dynamically in a real Pi print run without mutating agentDir.
     const probeExt = join(directory, "probe.ts");
     await writeFile(probeExt, [
@@ -68,7 +84,7 @@ it("loads in Pi, lists dynamic magpie models without models.json, and retains ca
 
     const printRun = exec(PI_BIN, [
       "--no-skills", "--no-prompt-templates", "--no-themes", "--no-context-files", "--no-session",
-      "-e", resolve("."),
+      "-e", extCopyDir,
       "-e", probeExt,
       "--model", "magpie/claude/claude-sonnet-5",
       "-p", "hi",

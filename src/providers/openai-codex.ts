@@ -1,15 +1,59 @@
 import { createHmac } from "node:crypto";
-import type { Model, SimpleStreamOptions } from "@earendil-works/pi-ai";
-import {
-  stream as streamCodex,
-  streamSimple as streamSimpleCodex,
-  type OpenAICodexResponsesOptions,
-} from "@earendil-works/pi-ai/api/openai-codex-responses";
+import * as piAi from "@earendil-works/pi-ai";
+import type {
+  AssistantMessageEventStream,
+  Model,
+  OpenAICodexResponsesOptions,
+  SimpleStreamOptions,
+  TranscriptContext,
+} from "@earendil-works/pi-ai";
 import type { ProviderConfig } from "@earendil-works/pi-coding-agent";
 import type { MagpieClient } from "../lib/client.js";
 import { literalKey } from "./magpie.js";
 
 export const CODEX_PROVIDER = "openai-codex";
+
+type CodexStreamFn = (
+  model: Model<"openai-codex-responses">,
+  context: TranscriptContext,
+  options?: OpenAICodexResponsesOptions,
+) => AssistantMessageEventStream;
+
+type CodexStreamSimpleFn = (
+  model: Model<"openai-codex-responses">,
+  context: TranscriptContext,
+  options?: SimpleStreamOptions,
+) => AssistantMessageEventStream;
+
+interface PiAiExtensionCompat {
+  streamOpenAICodexResponses?: CodexStreamFn;
+  streamSimpleOpenAICodexResponses?: CodexStreamSimpleFn;
+  openAICodexResponsesApi?: () => { stream: CodexStreamFn; streamSimple: CodexStreamSimpleFn };
+  getApiProvider?: (api: string) => { stream: CodexStreamFn; streamSimple: CodexStreamSimpleFn } | undefined;
+}
+
+/**
+ * Resolve Pi's built-in openai-codex-responses streamers from the root `@earendil-works/pi-ai`
+ * virtual module (which Pi maps to pi-ai/compat in bundled builds such as /opt/pi-coding-agent),
+ * avoiding subpath imports like `@earendil-works/pi-ai/api/openai-codex-responses`.
+ */
+function resolveCodexStreamers(): { stream: CodexStreamFn; streamSimple: CodexStreamSimpleFn } {
+  const compat = piAi as unknown as PiAiExtensionCompat;
+  if (typeof compat.streamOpenAICodexResponses === "function" && typeof compat.streamSimpleOpenAICodexResponses === "function") {
+    return {
+      stream: compat.streamOpenAICodexResponses,
+      streamSimple: compat.streamSimpleOpenAICodexResponses,
+    };
+  }
+  if (typeof compat.openAICodexResponsesApi === "function") {
+    return compat.openAICodexResponsesApi();
+  }
+  const provider = compat.getApiProvider?.("openai-codex-responses");
+  if (provider) {
+    return provider;
+  }
+  throw new Error("Could not resolve openai-codex-responses streamer from @earendil-works/pi-ai.");
+}
 
 function isAutoReviewModel(modelId: string): boolean {
   const lower = modelId.toLowerCase();
@@ -93,14 +137,15 @@ export function codexProviderConfig(client: MagpieClient, token: string): Provid
           lowLevel.textVerbosity !== undefined
         ),
       );
+      const streamers = resolveCodexStreamers();
       if (useLowLevel) {
-        return streamCodex(
+        return streamers.stream(
           model as Model<"openai-codex-responses">,
           context,
           withRewrittenPayload as OpenAICodexResponsesOptions,
         );
       }
-      return streamSimpleCodex(
+      return streamers.streamSimple(
         model as Model<"openai-codex-responses">,
         context,
         withRewrittenPayload,
